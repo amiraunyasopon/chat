@@ -3,15 +3,21 @@ package server
 import (
 	"crypto/tls"
 	"log"
+	"net"
 	"net/http"
 	"os"
+
+	"golang.org/x/time/rate"
 
 	"chat/internal/client"
 	"chat/internal/httpserver"
 	"chat/internal/hub"
+	"chat/internal/ratelimit"
 )
 
 func Run() error {
+	ipLimiter := ratelimit.NewIPLimiter(rate.Limit(1.0/10), 5)
+
 	chatPort := os.Getenv("CHAT_PORT")
 	if chatPort == "" {
 		chatPort = "8080"
@@ -59,7 +65,7 @@ func Run() error {
 		log.Println("HTTPS/WebSocket server listening on", ":"+wsPort)
 		wsServer := &http.Server{
 			Addr:      ":" + wsPort,
-			Handler:   httpserver.New(h),
+			Handler:   httpserver.New(h, ipLimiter),
 			TLSConfig: config.Clone(),
 		}
 		if err := wsServer.ListenAndServeTLS("", ""); err != nil {
@@ -72,9 +78,22 @@ func Run() error {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			log.Println("Error accepting conn:", err)
+			log.Printf("Error accepting conn: %v", err)
 			continue
 		}
+
+		ip, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+		if err != nil {
+			log.Printf("Invalid remote address %q: %v", conn.RemoteAddr(), err)
+			conn.Close()
+			continue
+		}
+		if !ipLimiter.Allow(ip) {
+			log.Printf("Connection rate limit exceeded for %s", ip)
+			conn.Close()
+			continue
+		}
+
 		cl := client.New(conn, h)
 		h.Register(cl)
 		go cl.WriteLoop()

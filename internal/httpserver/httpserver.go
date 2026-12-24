@@ -2,18 +2,21 @@ package httpserver
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 
 	"chat/internal/client"
 	"chat/internal/hub"
+	"chat/internal/ratelimit"
 )
 
 type Server struct {
-	Hub *hub.Hub
+	Hub       *hub.Hub
+	IPLimiter *ratelimit.IPLimiter
 }
 
-func New(h *hub.Hub) *http.ServeMux {
-	s := &Server{Hub: h}
+func New(h *hub.Hub, ipLimiter *ratelimit.IPLimiter) *http.ServeMux {
+	s := &Server{Hub: h, IPLimiter: ipLimiter}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +34,16 @@ func New(h *hub.Hub) *http.ServeMux {
 }
 
 func (s *Server) websocketHandler(w http.ResponseWriter, r *http.Request) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		http.Error(w, "invalid remote address", http.StatusBadRequest)
+		return
+	}
+	if !s.IPLimiter.Allow(ip) {
+		http.Error(w, "too many connection attempts", http.StatusTooManyRequests)
+		return
+	}
+
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
