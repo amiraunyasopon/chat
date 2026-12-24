@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username TEXT NOT NULL,
@@ -9,3 +10,6 @@ CREATE TABLE users (
         CHECK (username <> '' AND username !~ '[^a-z0-9_]'),
     CONSTRAINT users_username_unique UNIQUE (username)
 );
+
+-- +goose Down
+DROP TABLE users;
