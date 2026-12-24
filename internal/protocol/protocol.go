@@ -1,6 +1,11 @@
 package protocol
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+
+	"chat/internal/history"
+)
 
 const (
 	MaxLineChars = 160
@@ -15,6 +20,11 @@ type Command struct {
 type DM struct {
 	To      string
 	Message string
+}
+
+type DMHistory struct {
+	Username string
+	Limit    int
 }
 
 func ParseCommand(message string) (Command, bool) {
@@ -46,4 +56,40 @@ func ParseDM(args string) (DM, bool) {
 		dm.Message = parts[1]
 	}
 	return dm, true
+}
+
+func ParseHistory(args string) (int, bool) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return history.DefaultLimit, true
+	}
+	if len(fields) != 1 {
+		return 0, false
+	}
+	return parseHistoryLimit(fields[0])
+}
+
+func ParseDMHistory(args string) (DMHistory, bool) {
+	fields := strings.Fields(args)
+	if len(fields) < 1 || len(fields) > 2 {
+		return DMHistory{}, false
+	}
+
+	request := DMHistory{Username: fields[0], Limit: history.DefaultLimit}
+	if len(fields) == 2 {
+		limit, ok := parseHistoryLimit(fields[1])
+		if !ok {
+			return DMHistory{}, false
+		}
+		request.Limit = limit
+	}
+	return request, true
+}
+
+func parseHistoryLimit(value string) (int, bool) {
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 || limit > history.MaxLimit {
+		return 0, false
+	}
+	return limit, true
 }

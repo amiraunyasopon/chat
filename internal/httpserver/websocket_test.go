@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"chat/internal/account"
+	"chat/internal/history"
 	"chat/internal/hub"
 	"chat/internal/protocol"
 	"chat/internal/ratelimit"
@@ -66,7 +67,7 @@ func TestWebSocketRejectsOversizedFrame(t *testing.T) {
 }
 
 func TestWebSocketRequiresLoginAndRejectsSecondAccountConnection(t *testing.T) {
-	h := hub.New()
+	h := hub.New(websocketHistoryRepositoryStub{})
 	go h.Run()
 
 	server := httptest.NewServer(New(
@@ -108,6 +109,24 @@ func TestWebSocketRequiresLoginAndRejectsSecondAccountConnection(t *testing.T) {
 	if response := sendWebSocketCommand(t, second, "PING"); response != "ERR authenticate first with REGISTER or LOGIN" {
 		t.Fatalf("second client PING response = %q", response)
 	}
+}
+
+type websocketHistoryRepositoryStub struct{}
+
+func (websocketHistoryRepositoryStub) SaveRoomMessage(context.Context, account.User, string) error {
+	return nil
+}
+
+func (websocketHistoryRepositoryStub) SaveDirectMessage(context.Context, account.User, account.User, string) error {
+	return nil
+}
+
+func (websocketHistoryRepositoryStub) DefaultRoomHistory(context.Context, int) ([]history.Message, error) {
+	return nil, nil
+}
+
+func (websocketHistoryRepositoryStub) DirectHistory(context.Context, account.UserID, string, int) ([]history.Message, error) {
+	return nil, nil
 }
 
 func sendWebSocketCommand(t *testing.T, conn *websocket.Conn, command string) string {

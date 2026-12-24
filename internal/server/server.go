@@ -14,6 +14,7 @@ import (
 
 	"chat/internal/account"
 	"chat/internal/client"
+	"chat/internal/history"
 	"chat/internal/httpserver"
 	"chat/internal/hub"
 	"chat/internal/postgres"
@@ -73,7 +74,7 @@ func Run() error {
 	}
 	defer listener.Close()
 
-	h := hub.New()
+	h := hub.New(history.NewPostgresRepository(dbPool))
 	go h.Run()
 
 	go func() {

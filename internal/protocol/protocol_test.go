@@ -23,6 +23,49 @@ func TestParseDM(t *testing.T) {
 	}
 }
 
+func TestParseHistory(t *testing.T) {
+	tests := []struct {
+		input    string
+		want     int
+		wantOkay bool
+	}{
+		{input: "", want: 20, wantOkay: true},
+		{input: " 25 ", want: 25, wantOkay: true},
+		{input: "100", want: 100, wantOkay: true},
+		{input: "0"},
+		{input: "101"},
+		{input: "abc"},
+		{input: "5 extra"},
+	}
+	for _, tt := range tests {
+		got, ok := ParseHistory(tt.input)
+		if got != tt.want || ok != tt.wantOkay {
+			t.Errorf("ParseHistory(%q) = (%d, %t), want (%d, %t)", tt.input, got, ok, tt.want, tt.wantOkay)
+		}
+	}
+}
+
+func TestParseDMHistory(t *testing.T) {
+	tests := []struct {
+		input    string
+		want     DMHistory
+		wantOkay bool
+	}{
+		{input: "alice", want: DMHistory{Username: "alice", Limit: 20}, wantOkay: true},
+		{input: "@bob 35", want: DMHistory{Username: "@bob", Limit: 35}, wantOkay: true},
+		{input: ""},
+		{input: "alice 0"},
+		{input: "alice 101"},
+		{input: "alice 5 extra"},
+	}
+	for _, tt := range tests {
+		got, ok := ParseDMHistory(tt.input)
+		if got != tt.want || ok != tt.wantOkay {
+			t.Errorf("ParseDMHistory(%q) = (%#v, %t), want (%#v, %t)", tt.input, got, ok, tt.want, tt.wantOkay)
+		}
+	}
+}
+
 func FuzzParseCommand(f *testing.F) {
 	for _, input := range []string{
 		"",

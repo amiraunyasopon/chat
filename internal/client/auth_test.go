@@ -56,6 +56,8 @@ type clientHandlerStub struct {
 	registeredUser account.User
 	registerCalls  int
 	registerOK     bool
+	roomHistory    []HistoryRequest
+	directHistory  []DirectHistoryRequest
 }
 
 func (s *clientHandlerStub) Register(c *Client, user account.User) bool {
@@ -77,6 +79,12 @@ func (s *clientHandlerStub) DirectMessage(DirectMessage) {
 func (s *clientHandlerStub) JoinRoom(Switch)          {}
 func (s *clientHandlerStub) ListClientsInRoom(Switch) {}
 func (s *clientHandlerStub) ListRooms(Redirect)       {}
+func (s *clientHandlerStub) History(request HistoryRequest) {
+	s.roomHistory = append(s.roomHistory, request)
+}
+func (s *clientHandlerStub) DirectHistory(request DirectHistoryRequest) {
+	s.directHistory = append(s.directHistory, request)
+}
 
 func TestClientRequiresLoginBeforeChatCommands(t *testing.T) {
 	service := &accountServiceStub{user: account.User{ID: "id-1", Username: "alice"}}
@@ -157,6 +165,42 @@ func TestClientRegistrationRequiresSeparateLogin(t *testing.T) {
 	}
 	if service.user.DisplayName != "Alice Example" {
 		t.Fatalf("updated display name = %q", service.user.DisplayName)
+	}
+
+	if response := sendAndRead(t, conn, reader, "QUIT\n"); response != "BYE" {
+		t.Fatalf("QUIT response = %q", response)
+	}
+	<-done
+}
+
+func TestClientHistoryCommandsDispatchParsedRequests(t *testing.T) {
+	service := &accountServiceStub{user: account.User{ID: "id-1", Username: "alice"}}
+	handler := &clientHandlerStub{registerOK: true}
+	conn, reader, done := startClientForTest(t, handler, service)
+
+	if response := sendAndRead(t, conn, reader, "LOGIN Alice correct horse\n"); response != "* Welcome, alice (@alice). Use NICK <name> to update your display name." {
+		t.Fatalf("LOGIN welcome = %q", response)
+	}
+	if response := readResponse(t, reader); response != "OK authenticated as alice" {
+		t.Fatalf("LOGIN response = %q", response)
+	}
+	if _, err := conn.Write([]byte("HISTORY 25\nDMHISTORY @bob 40\nPING\n")); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if response := readResponse(t, reader); response != "PONG" {
+		t.Fatalf("PING response = %q", response)
+	}
+	if len(handler.roomHistory) != 1 || handler.roomHistory[0].Limit != 25 || handler.roomHistory[0].User == nil {
+		t.Fatalf("room history requests = %#v", handler.roomHistory)
+	}
+	if len(handler.directHistory) != 1 ||
+		handler.directHistory[0].Username != "@bob" ||
+		handler.directHistory[0].Limit != 40 ||
+		handler.directHistory[0].User == nil {
+		t.Fatalf("direct history requests = %#v", handler.directHistory)
+	}
+	if response := sendAndRead(t, conn, reader, "HISTORY 0\n"); response != "ERR usage: HISTORY [limit 1-100]" {
+		t.Fatalf("invalid HISTORY response = %q", response)
 	}
 
 	if response := sendAndRead(t, conn, reader, "QUIT\n"); response != "BYE" {

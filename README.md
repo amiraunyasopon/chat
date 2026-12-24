@@ -8,6 +8,7 @@ and an HTTPS/WebSocket interface.
 - Accept chat clients over a TLS TCP connection
 - Broadcast messages to everyone in the current room
 - Support nicknames, direct messages, rooms, and room member lists
+- Persist default-room and direct-message history
 - Provide a WebSocket endpoint for browser and WebSocket clients
 - Provide a health check endpoint
 - Persist accounts in PostgreSQL; unauthenticated connections are not admitted
@@ -49,12 +50,13 @@ the certificate, and its hostname must match the name used to connect.
 go test ./...
 ```
 
-The PostgreSQL repository integration test uses a separate Compose-managed
-`chat_test` database and volume. Goose migrates it before the test runs, so
-the test does not use the development `chat` database:
+The PostgreSQL repository integration tests use a separate Compose-managed
+`chat_test` database and volume. Goose migrates it before the tests run, so
+they do not use the development `chat` database:
 
 ```bash
 docker compose --profile test run --build --rm account-integration
+docker compose --profile test run --build --rm history-integration
 ```
 
 ## Fuzz protocol parsing
@@ -159,11 +161,25 @@ For an existing account, send only `LOGIN`. Once authenticated, use:
 - `MSG <text>`
 - `NICK <display name>`
 - `DM <username> <text>`
+- `HISTORY [limit]`
+- `DMHISTORY <username> [limit]`
 - `JOIN <room>`
 - `LEAVE`
 - `WHO`
 - `ROOMS`
 - `QUIT`
+
+Default-room and DM messages are saved to PostgreSQL before they are delivered.
+`HISTORY [limit]` retrieves the most recent messages from the default `lobby`
+room (20 by default, up to 100) and is available only while the user is in
+`lobby`. `DMHISTORY <username> [limit]` retrieves only the conversation
+between the authenticated user and that account from any room; the username
+may optionally start with `@`. Both commands return messages in chronological
+order. The sender's display name is retained as it was when each message was
+sent. Messages in non-default rooms are not persisted.
+Each response starts with a history header, writes one standard
+`Display Name (@username): text` line per message, and ends with
+`* End of history`.
 
 ## Run with Docker
 
@@ -211,7 +227,7 @@ become healthy, and runs the Goose migration service before starting chat.
 PostgreSQL is not published to the host. Goose applies migrations from
 `migrations/`; applied migrations are not run again. `DATABASE_URL` is
 provided to the migration service and chat container; the account service uses
-the database for registration, login, and profile updates.
+the database for registration, login, profile updates, and message history.
 
 ```bash
 docker compose up --build

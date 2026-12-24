@@ -20,7 +20,7 @@ import (
 	"chat/internal/ratelimit"
 )
 
-const outBuffer = 16
+const outBuffer = 128
 const idleTimeout = 10 * time.Minute
 
 var errLineTooLong = errors.New("input line exceeds limit")
@@ -50,6 +50,17 @@ type Redirect struct {
 	User *Client
 }
 
+type HistoryRequest struct {
+	User  *Client
+	Limit int
+}
+
+type DirectHistoryRequest struct {
+	User     *Client
+	Username string
+	Limit    int
+}
+
 type Handler interface {
 	Register(*Client, account.User) bool
 	Unregister(*Client)
@@ -59,6 +70,8 @@ type Handler interface {
 	JoinRoom(Switch)
 	ListClientsInRoom(Switch)
 	ListRooms(Redirect)
+	History(HistoryRequest)
+	DirectHistory(DirectHistoryRequest)
 }
 
 type Client struct {
@@ -207,6 +220,24 @@ func (c *Client) Run() {
 				} else {
 					c.Send("ERR usage: DM <user> <text>")
 				}
+			}
+		case "HISTORY":
+			limit, ok := protocol.ParseHistory(cmd.Args)
+			if !ok {
+				c.Send("ERR usage: HISTORY [limit 1-100]")
+			} else {
+				c.handler.History(HistoryRequest{User: c, Limit: limit})
+			}
+		case "DMHISTORY":
+			request, ok := protocol.ParseDMHistory(cmd.Args)
+			if !ok {
+				c.Send("ERR usage: DMHISTORY <username> [limit 1-100]")
+			} else {
+				c.handler.DirectHistory(DirectHistoryRequest{
+					User:     c,
+					Username: request.Username,
+					Limit:    request.Limit,
+				})
 			}
 		case "JOIN":
 			if cmd.Args == "" {

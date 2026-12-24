@@ -1,20 +1,24 @@
 package hub
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"chat/internal/account"
 	"chat/internal/client"
+	"chat/internal/history"
 )
 
-const defaultRoomName = "lobby"
+const defaultRoomName = history.DefaultRoomName
 const maxRoomNameLen = 16
+const historyOperationTimeout = 5 * time.Second
 
 type Event interface {
 	isEvent()
@@ -54,6 +58,14 @@ type listRoomsEvent struct {
 	r client.Redirect
 }
 
+type roomHistoryEvent struct {
+	r client.HistoryRequest
+}
+
+type directHistoryEvent struct {
+	r client.DirectHistoryRequest
+}
+
 func (joinEvent) isEvent()          {}
 func (leaveEvent) isEvent()         {}
 func (messageEvent) isEvent()       {}
@@ -62,22 +74,26 @@ func (directMessageEvent) isEvent() {}
 func (joinRoomEvent) isEvent()      {}
 func (listClientsEvent) isEvent()   {}
 func (listRoomsEvent) isEvent()     {}
+func (roomHistoryEvent) isEvent()   {}
+func (directHistoryEvent) isEvent() {}
 
 type Hub struct {
 	clients     map[*client.Client]account.User
 	usernames   map[string]*client.Client
 	activeUsers map[account.UserID]*client.Client
 	events      chan Event
+	history     history.Repository
 	rooms       map[string]*Room         // roomName : Room
 	clientRoom  map[*client.Client]*Room // client : Room
 }
 
-func New() *Hub {
+func New(historyRepository history.Repository) *Hub {
 	h := &Hub{
 		clients:     make(map[*client.Client]account.User),
 		usernames:   make(map[string]*client.Client),
 		activeUsers: make(map[account.UserID]*client.Client),
 		events:      make(chan Event, 16),
+		history:     historyRepository,
 		rooms:       make(map[string]*Room),
 		clientRoom:  make(map[*client.Client]*Room),
 	}
@@ -109,6 +125,10 @@ func (h *Hub) DirectMessage(d client.DirectMessage) { h.events <- directMessageE
 func (h *Hub) JoinRoom(s client.Switch)             { h.events <- joinRoomEvent{s: s} }
 func (h *Hub) ListClientsInRoom(s client.Switch)    { h.events <- listClientsEvent{s: s} }
 func (h *Hub) ListRooms(r client.Redirect)          { h.events <- listRoomsEvent{r: r} }
+func (h *Hub) History(r client.HistoryRequest)      { h.events <- roomHistoryEvent{r: r} }
+func (h *Hub) DirectHistory(r client.DirectHistoryRequest) {
+	h.events <- directHistoryEvent{r: r}
+}
 
 func (h *Hub) Run() {
 	for e := range h.events {
@@ -146,6 +166,16 @@ func (h *Hub) Run() {
 		case messageEvent:
 			if user, ok := h.clients[ev.m.From]; ok {
 				room := h.clientRoom[ev.m.From]
+				if room.name == defaultRoomName {
+					ctx, cancel := context.WithTimeout(context.Background(), historyOperationTimeout)
+					err := h.history.SaveRoomMessage(ctx, user, ev.m.Text)
+					cancel()
+					if err != nil {
+						log.Printf("Room message persistence failed: %v", err)
+						ev.m.From.Send("ERR message could not be saved")
+						continue
+					}
+				}
 				line := fmt.Sprintf("%s: %s", formatIdentity(user), ev.m.Text)
 				h.sendToAllExcept(room, ev.m.From, line)
 			}
@@ -163,6 +193,19 @@ func (h *Hub) Run() {
 				recipient, ok := h.findUsername(ev.d.To)
 				if !ok {
 					ev.d.From.Send("ERR unknown recipient")
+					continue
+				}
+				recipientUser, ok := h.clients[recipient]
+				if !ok {
+					ev.d.From.Send("ERR unknown recipient")
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), historyOperationTimeout)
+				err := h.history.SaveDirectMessage(ctx, user, recipientUser, ev.d.Text)
+				cancel()
+				if err != nil {
+					log.Printf("Direct message persistence failed: %v", err)
+					ev.d.From.Send("ERR message could not be saved")
 					continue
 				}
 				recipient.Send(line)
@@ -226,10 +269,64 @@ func (h *Hub) Run() {
 			}
 			sort.Strings(roomNames)
 			ev.r.User.Send(strings.Join(roomNames, ", "))
+		case roomHistoryEvent:
+			if _, ok := h.clients[ev.r.User]; !ok {
+				continue
+			}
+			room, inRoom := h.clientRoom[ev.r.User]
+			if !inRoom || room.name != defaultRoomName {
+				ev.r.User.Send("ERR HISTORY is only available in the lobby")
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), historyOperationTimeout)
+			messages, err := h.history.DefaultRoomHistory(ctx, ev.r.Limit)
+			cancel()
+			if err != nil {
+				log.Printf("Room history retrieval failed: %v", err)
+				ev.r.User.Send("ERR room history unavailable")
+				continue
+			}
+			h.sendHistory(ev.r.User, "lobby", messages)
+		case directHistoryEvent:
+			requester, ok := h.clients[ev.r.User]
+			if !ok {
+				continue
+			}
+			username, err := account.NormalizeUsername(strings.TrimPrefix(ev.r.Username, "@"))
+			if err != nil {
+				ev.r.User.Send("ERR invalid username")
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), historyOperationTimeout)
+			messages, err := h.history.DirectHistory(ctx, requester.ID, username, ev.r.Limit)
+			cancel()
+			if errors.Is(err, history.ErrParticipantNotFound) {
+				ev.r.User.Send("ERR unknown user")
+				continue
+			}
+			if err != nil {
+				log.Printf("Direct message history retrieval failed: %v", err)
+				ev.r.User.Send("ERR direct message history unavailable")
+				continue
+			}
+			h.sendHistory(ev.r.User, "DM with @"+username, messages)
 		default:
 			log.Printf("Hub: unknown event type %T", e)
 		}
 	}
+}
+
+func (h *Hub) sendHistory(c *client.Client, title string, messages []history.Message) {
+	if !c.Send(fmt.Sprintf("* %s history (%d messages)", title, len(messages))) {
+		return
+	}
+	for _, message := range messages {
+		line := fmt.Sprintf("%s (@%s): %s", message.SenderDisplayName, message.SenderUsername, message.Text)
+		if !c.Send(line) {
+			return
+		}
+	}
+	c.Send("* End of history")
 }
 
 func (h *Hub) sendToAllExcept(room *Room, skip *client.Client, line string) {
