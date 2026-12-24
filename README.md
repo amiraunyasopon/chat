@@ -1,7 +1,7 @@
 # Chat Server
 
 Chat Server is a Go application that provides a TLS-protected TCP chat server
-and an HTTP/WebSocket interface.
+and an HTTPS/WebSocket interface.
 
 ## What this project does
 
@@ -28,8 +28,10 @@ The server requires a TLS certificate and private key. With `server.crt` and
 go run ./cmd/server
 ```
 
-By default, the TLS chat server listens on port `8080`, and the HTTP/WebSocket
-server listens on port `8081`.
+By default, the TLS chat server listens on port `8080`, and the
+HTTPS/WebSocket server listens on port `8081`. The HTTPS/WebSocket server uses
+the same certificate and private key as the TLS chat server. Clients must trust
+the certificate, and its hostname must match the name used to connect.
 
 ## Run tests
 
@@ -42,7 +44,7 @@ go test ./...
 ### Health check
 
 ```text
-GET http://localhost:8081/healthz
+GET https://localhost:8081/healthz
 ```
 
 ### WebSocket
@@ -50,12 +52,14 @@ GET http://localhost:8081/healthz
 Connect to:
 
 ```text
-ws://localhost:8081/ws
+wss://localhost:8081/ws
 ```
 
 ### Chat commands
 
-Send newline-delimited commands over the TLS TCP connection or WebSocket:
+Send newline-delimited commands over the TLS TCP connection or WebSocket.
+Each command line is limited to 160 Unicode code points; longer lines are
+rejected.
 
 - `PING`
 - `ECHO <text>`

@@ -2,6 +2,11 @@ package protocol
 
 import "strings"
 
+const (
+	MaxLineChars = 160
+	MaxLineBytes = MaxLineChars * 4
+)
+
 type Command struct {
 	Name string
 	Args string

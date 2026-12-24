@@ -56,8 +56,13 @@ func Run() error {
 	go h.Run()
 
 	go func() {
-		log.Println("HTTP server listening on", ":"+wsPort)
-		if err := http.ListenAndServe(":"+wsPort, httpserver.New(h)); err != nil {
+		log.Println("HTTPS/WebSocket server listening on", ":"+wsPort)
+		wsServer := &http.Server{
+			Addr:      ":" + wsPort,
+			Handler:   httpserver.New(h),
+			TLSConfig: config.Clone(),
+		}
+		if err := wsServer.ListenAndServeTLS("", ""); err != nil {
 			log.Println("HTTP server stopped:", err)
 		}
 	}()

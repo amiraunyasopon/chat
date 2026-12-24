@@ -2,17 +2,21 @@ package client
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"time"
+	"unicode/utf8"
 
 	"chat/internal/protocol"
 )
 
 const outBuffer = 16
 const idleTimeout = 10 * time.Minute
+
+var errLineTooLong = errors.New("input line exceeds limit")
 
 type Message struct {
 	From *Client
@@ -98,9 +102,12 @@ func (c *Client) Run() {
 	for {
 		c.Conn.SetReadDeadline(time.Now().Add(idleTimeout))
 
-		message, err := reader.ReadString('\n')
+		message, err := readProtocolLine(reader)
 		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			if errors.Is(err, errLineTooLong) {
+				c.Send(fmt.Sprintf("ERR input exceeds %d characters", protocol.MaxLineChars))
+				log.Printf("Input line too long from %s", c.Conn.RemoteAddr())
+			} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				log.Println("Client idle timeout:", c.Conn.RemoteAddr())
 			} else if err == io.EOF {
 				log.Println("Client disconnected:", c.Conn.RemoteAddr())
@@ -176,5 +183,35 @@ func (c *Client) Run() {
 		default:
 			c.Send(fmt.Sprintf("ERR unknown command %q", cmd.Name))
 		}
+	}
+}
+
+func readProtocolLine(reader *bufio.Reader) (string, error) {
+	line := make([]byte, 0, protocol.MaxLineBytes)
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		terminated := len(fragment) > 0 && fragment[len(fragment)-1] == '\n'
+		if terminated {
+			fragment = fragment[:len(fragment)-1]
+			if len(fragment) > 0 && fragment[len(fragment)-1] == '\r' {
+				fragment = fragment[:len(fragment)-1]
+			}
+		}
+
+		if len(line)+len(fragment) > protocol.MaxLineBytes {
+			return "", errLineTooLong
+		}
+		line = append(line, fragment...)
+
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if utf8.RuneCount(line) > protocol.MaxLineChars {
+			return "", errLineTooLong
+		}
+		return string(line), nil
 	}
 }

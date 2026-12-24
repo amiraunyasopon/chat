@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"chat/internal/protocol"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -21,6 +23,7 @@ type webSocketConn struct {
 }
 
 func newWebSocketConn(conn *websocket.Conn) net.Conn {
+	conn.SetReadLimit(protocol.MaxLineBytes + 2)
 	return &webSocketConn{conn: conn}
 }
 
