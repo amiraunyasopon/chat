@@ -49,8 +49,9 @@ the certificate, and its hostname must match the name used to connect.
 go test ./...
 ```
 
-The PostgreSQL repository integration test uses the Compose database and is
-opt-in:
+The PostgreSQL repository integration test uses a separate Compose-managed
+`chat_test` database and volume. Goose migrates it before the test runs, so
+the test does not use the development `chat` database:
 
 ```bash
 docker compose --profile test run --build --rm account-integration

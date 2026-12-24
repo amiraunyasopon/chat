@@ -17,6 +17,13 @@ func TestPostgresRepositoryIntegration(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	if config.ConnConfig.Database != "chat_test" {
+		t.Fatalf("TEST_DATABASE_URL must target the isolated chat_test database, got %q", config.ConnConfig.Database)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
