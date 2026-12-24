@@ -71,13 +71,33 @@ behind the same public IP share its connection allowance.
 GET https://localhost:8081/healthz
 ```
 
+### TLS TCP
+
+From the repository root, connect to the TCP chat listener with OpenSSL:
+
+```bash
+openssl s_client \
+  -connect localhost:8080 \
+  -servername localhost \
+  -verify_hostname localhost \
+  -verify_return_error \
+  -CAfile server.crt \
+  -quiet
+```
+
+Once connected, type a command such as `PING`; the server should reply `PONG`.
+
 ### WebSocket
 
-Connect to:
+With Node.js and npm installed, connect using `wscat`:
 
-```text
-wss://localhost:8081/ws
+```bash
+NODE_EXTRA_CA_CERTS=server.crt npx --yes wscat -c wss://localhost:8081/ws
 ```
+
+`NODE_EXTRA_CA_CERTS` makes Node trust the local certificate for this
+development connection. Type `PING` after connecting; the server should reply
+`PONG`.
 
 ### Chat commands
 
