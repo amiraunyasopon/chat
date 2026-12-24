@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -19,6 +20,7 @@ const (
 	argonParallelism     = 2
 	argonSaltLength      = 16
 	argonKeyLength       = 32
+	minPasswordRunes     = 8
 	maxPasswordBytes     = 1024
 	maxStoredMemoryKiB   = 128 * 1024
 	maxStoredIterations  = 10
@@ -84,7 +86,9 @@ func (s *AccountService) Login(ctx context.Context, username, password string) (
 }
 
 func validatePassword(password string) error {
-	if len(password) == 0 || len(password) > maxPasswordBytes {
+	if !utf8.ValidString(password) ||
+		utf8.RuneCountInString(password) < minPasswordRunes ||
+		len(password) > maxPasswordBytes {
 		return ErrInvalidPassword
 	}
 	return nil

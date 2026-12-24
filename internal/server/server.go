@@ -22,6 +22,7 @@ import (
 
 func Run() error {
 	ipLimiter := ratelimit.NewIPLimiter(rate.Limit(1.0/10), 5)
+	authAttemptLimiter := ratelimit.NewAuthAttemptLimiter()
 
 	chatPort := os.Getenv("CHAT_PORT")
 	if chatPort == "" {
@@ -79,7 +80,7 @@ func Run() error {
 		log.Println("HTTPS/WebSocket server listening on", ":"+wsPort)
 		wsServer := &http.Server{
 			Addr:      ":" + wsPort,
-			Handler:   httpserver.New(h, ipLimiter, accountService),
+			Handler:   httpserver.New(h, ipLimiter, accountService, authAttemptLimiter),
 			TLSConfig: config.Clone(),
 		}
 		if err := wsServer.ListenAndServeTLS("", ""); err != nil {
@@ -108,7 +109,7 @@ func Run() error {
 			continue
 		}
 
-		cl := client.New(conn, h, accountService)
+		cl := client.New(conn, h, accountService, ip, authAttemptLimiter)
 		go cl.WriteLoop()
 		go cl.Run()
 	}

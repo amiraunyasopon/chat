@@ -12,13 +12,24 @@ import (
 )
 
 type Server struct {
-	Hub       *hub.Hub
-	IPLimiter *ratelimit.IPLimiter
-	Accounts  account.Service
+	Hub                *hub.Hub
+	IPLimiter          *ratelimit.IPLimiter
+	AuthAttemptLimiter *ratelimit.AuthAttemptLimiter
+	Accounts           account.Service
 }
 
-func New(h *hub.Hub, ipLimiter *ratelimit.IPLimiter, accounts account.Service) *http.ServeMux {
-	s := &Server{Hub: h, IPLimiter: ipLimiter, Accounts: accounts}
+func New(
+	h *hub.Hub,
+	ipLimiter *ratelimit.IPLimiter,
+	accounts account.Service,
+	authAttemptLimiter *ratelimit.AuthAttemptLimiter,
+) *http.ServeMux {
+	s := &Server{
+		Hub:                h,
+		IPLimiter:          ipLimiter,
+		AuthAttemptLimiter: authAttemptLimiter,
+		Accounts:           accounts,
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +62,7 @@ func (s *Server) websocketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cl := client.New(newWebSocketConn(conn), s.Hub, s.Accounts)
+	cl := client.New(newWebSocketConn(conn), s.Hub, s.Accounts, ip, s.AuthAttemptLimiter)
 	go cl.WriteLoop()
 	go cl.Run()
 }

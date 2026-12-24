@@ -84,6 +84,9 @@ func TestAccountServiceRegisterRejectsInvalidInput(t *testing.T) {
 	}{
 		{name: "invalid username", username: "alice bob", password: "password", wantErr: ErrInvalidUsername},
 		{name: "empty password", username: "alice", password: "", wantErr: ErrInvalidPassword},
+		{name: "short password", username: "alice", password: "short", wantErr: ErrInvalidPassword},
+		{name: "short multibyte password", username: "alice", password: strings.Repeat("é", 7), wantErr: ErrInvalidPassword},
+		{name: "invalid UTF-8 password", username: "alice", password: string([]byte{0xff}), wantErr: ErrInvalidPassword},
 		{name: "password too long", username: "alice", password: strings.Repeat("x", maxPasswordBytes+1), wantErr: ErrInvalidPassword},
 	}
 
@@ -97,6 +100,15 @@ func TestAccountServiceRegisterRejectsInvalidInput(t *testing.T) {
 				t.Fatal("Register() called the repository for invalid input")
 			}
 		})
+	}
+}
+
+func TestValidatePasswordCountsUnicodeCodePoints(t *testing.T) {
+	if err := validatePassword(strings.Repeat("界", 8)); err != nil {
+		t.Fatalf("validatePassword() rejected 8 Unicode characters: %v", err)
+	}
+	if err := validatePassword(strings.Repeat("界", 7)); !errors.Is(err, ErrInvalidPassword) {
+		t.Fatalf("validatePassword() error for 7 Unicode characters = %v, want %v", err, ErrInvalidPassword)
 	}
 }
 

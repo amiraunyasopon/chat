@@ -64,22 +64,24 @@ func (listClientsEvent) isEvent()   {}
 func (listRoomsEvent) isEvent()     {}
 
 type Hub struct {
-	clients    map[*client.Client]string // client : nick
-	nicks      map[string]*client.Client // nick : client
-	userIDs    map[*client.Client]account.UserID
-	events     chan Event
-	rooms      map[string]*Room         // roomName : Room
-	clientRoom map[*client.Client]*Room // client : Room
+	clients     map[*client.Client]string // client : nick
+	nicks       map[string]*client.Client // nick : client
+	userIDs     map[*client.Client]account.UserID
+	activeUsers map[account.UserID]*client.Client
+	events      chan Event
+	rooms       map[string]*Room         // roomName : Room
+	clientRoom  map[*client.Client]*Room // client : Room
 }
 
 func New() *Hub {
 	h := &Hub{
-		clients:    make(map[*client.Client]string),
-		nicks:      make(map[string]*client.Client),
-		userIDs:    make(map[*client.Client]account.UserID),
-		events:     make(chan Event, 16),
-		rooms:      make(map[string]*Room),
-		clientRoom: make(map[*client.Client]*Room),
+		clients:     make(map[*client.Client]string),
+		nicks:       make(map[string]*client.Client),
+		userIDs:     make(map[*client.Client]account.UserID),
+		activeUsers: make(map[account.UserID]*client.Client),
+		events:      make(chan Event, 16),
+		rooms:       make(map[string]*Room),
+		clientRoom:  make(map[*client.Client]*Room),
 	}
 	h.rooms[defaultRoomName] = newRoom(defaultRoomName)
 	return h
@@ -114,7 +116,8 @@ func (h *Hub) Run() {
 	for e := range h.events {
 		switch ev := e.(type) {
 		case joinEvent:
-			if _, ok := h.clients[ev.c]; ok || h.nameTaken(ev.user.Username, nil) {
+			_, active := h.activeUsers[ev.user.ID]
+			if ev.user.ID == "" || active || h.nameTaken(ev.user.Username, nil) {
 				ev.accepted <- false
 				continue
 			}
@@ -122,6 +125,7 @@ func (h *Hub) Run() {
 			h.clients[ev.c] = name
 			h.nicks[name] = ev.c
 			h.userIDs[ev.c] = ev.user.ID
+			h.activeUsers[ev.user.ID] = ev.c
 			room := h.rooms[defaultRoomName]
 			room.clients[ev.c] = true
 			h.clientRoom[ev.c] = room
@@ -134,9 +138,11 @@ func (h *Hub) Run() {
 			if name, ok := h.clients[ev.c]; ok {
 				line := fmt.Sprintf("* %s left", name)
 				room := h.clientRoom[ev.c]
+				userID := h.userIDs[ev.c]
 				delete(h.nicks, h.clients[ev.c])
 				delete(h.clients, ev.c)
 				delete(h.userIDs, ev.c)
+				delete(h.activeUsers, userID)
 				h.removeFromRoom(ev.c, room)
 				h.sendToAllExcept(room, ev.c, line)
 				log.Printf("Hub: client left (%d connected)", len(h.clients))

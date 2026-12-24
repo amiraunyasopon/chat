@@ -71,8 +71,9 @@ go test ./internal/protocol -fuzz=FuzzParseDM -fuzztime=30s
 
 Each connection is limited to 5 commands per second with a burst of 10. When
 that limit is exceeded, the server sends an error and disconnects the client.
-Authentication commands have an additional per-connection limit of 1 attempt
-per second with a burst of 3.
+Login attempts are limited to five per IP across both transports. After five
+unsuccessful attempts, login from that IP is locked for 15 minutes; a
+successful login clears the counter.
 `MSG` and `DM` commands also have a separate limit of 1 message per second
 with a burst of 5; excess messages are rejected with an error.
 
@@ -132,7 +133,9 @@ QUIT
 Registration creates the account but does not log the client in; send `LOGIN`
 afterward. Usernames are case-insensitive, and the canonical username is used
 as the initial chat nickname. After login, `NICK` can change the session
-nickname. Passwords are stored as Argon2id hashes, not plaintext.
+nickname. An account can have only one active connection. Passwords must be at
+least 8 Unicode characters and no more than 1024 bytes; they are stored as
+Argon2id hashes, not plaintext.
 
 ### Chat commands
 

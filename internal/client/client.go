@@ -17,6 +17,7 @@ import (
 
 	"chat/internal/account"
 	"chat/internal/protocol"
+	"chat/internal/ratelimit"
 )
 
 const outBuffer = 16
@@ -65,21 +66,29 @@ type Client struct {
 	out            chan string
 	handler        Handler
 	accounts       account.Service
+	remoteIP       string
+	authAttempts   *ratelimit.AuthAttemptLimiter
 	commandLimiter *rate.Limiter
 	messageLimiter *rate.Limiter
-	authLimiter    *rate.Limiter
 	authenticated  bool
 }
 
-func New(conn net.Conn, handler Handler, accounts account.Service) *Client {
+func New(
+	conn net.Conn,
+	handler Handler,
+	accounts account.Service,
+	remoteIP string,
+	authAttempts *ratelimit.AuthAttemptLimiter,
+) *Client {
 	return &Client{
 		Conn:           conn,
 		out:            make(chan string, outBuffer),
 		handler:        handler,
 		accounts:       accounts,
+		remoteIP:       remoteIP,
+		authAttempts:   authAttempts,
 		commandLimiter: rate.NewLimiter(rate.Limit(5), 10),
 		messageLimiter: rate.NewLimiter(rate.Limit(1), 5),
-		authLimiter:    rate.NewLimiter(rate.Limit(1), 3),
 	}
 }
 
@@ -237,11 +246,6 @@ func (c *Client) register(args string) {
 		c.Send("ERR usage: REGISTER <username> <password>")
 		return
 	}
-	if !c.authLimiter.Allow() {
-		c.Send("ERR authentication rate exceeded")
-		return
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -265,8 +269,7 @@ func (c *Client) login(args string) {
 		c.Send("ERR usage: LOGIN <username> <password>")
 		return
 	}
-	if !c.authLimiter.Allow() {
-		c.Send("ERR authentication rate exceeded")
+	if !c.allowLoginAttempt() {
 		return
 	}
 
@@ -283,13 +286,22 @@ func (c *Client) login(args string) {
 		c.Send("ERR login failed")
 		return
 	}
+	c.authAttempts.Success(c.remoteIP)
 
 	if !c.handler.Register(c, user) {
-		c.Send("ERR account nickname is already in use")
+		c.Send("ERR account already connected or username unavailable")
 		return
 	}
 	c.authenticated = true
 	c.Send("OK authenticated as " + user.Username)
+}
+
+func (c *Client) allowLoginAttempt() bool {
+	if c.authAttempts.Allow(c.remoteIP) {
+		return true
+	}
+	c.Send("ERR login temporarily locked for this IP; try again later")
+	return false
 }
 
 func parseCredentials(args string) (string, string, bool) {
