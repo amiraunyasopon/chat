@@ -1,17 +1,21 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"golang.org/x/time/rate"
 
 	"chat/internal/client"
 	"chat/internal/httpserver"
 	"chat/internal/hub"
+	"chat/internal/postgres"
 	"chat/internal/ratelimit"
 )
 
@@ -51,6 +55,14 @@ func Run() error {
 	config := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 	}
+
+	dbCtx, cancelDBConnect := context.WithTimeout(context.Background(), 10*time.Second)
+	dbPool, err := postgres.Open(dbCtx, os.Getenv("DATABASE_URL"))
+	cancelDBConnect()
+	if err != nil {
+		return fmt.Errorf("initialize PostgreSQL: %w", err)
+	}
+	defer dbPool.Close()
 
 	listener, err := tls.Listen("tcp", ":"+chatPort, config)
 	if err != nil {
