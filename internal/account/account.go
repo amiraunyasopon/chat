@@ -9,6 +9,7 @@ import (
 var (
 	ErrAccountNotFound    = errors.New("account not found")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrInvalidPassword    = errors.New("password must contain between 1 and 1024 bytes")
 	ErrInvalidUsername    = errors.New("username must contain only ASCII letters, numbers, and underscores")
 	ErrUsernameTaken      = errors.New("username already taken")
 )
