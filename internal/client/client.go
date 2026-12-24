@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/time/rate"
+
 	"chat/internal/protocol"
 )
 
@@ -54,16 +56,20 @@ type Handler interface {
 }
 
 type Client struct {
-	Conn    net.Conn
-	out     chan string
-	handler Handler
+	Conn           net.Conn
+	out            chan string
+	handler        Handler
+	commandLimiter *rate.Limiter
+	messageLimiter *rate.Limiter
 }
 
 func New(conn net.Conn, handler Handler) *Client {
 	return &Client{
-		Conn:    conn,
-		out:     make(chan string, outBuffer),
-		handler: handler,
+		Conn:           conn,
+		out:            make(chan string, outBuffer),
+		handler:        handler,
+		commandLimiter: rate.NewLimiter(rate.Limit(5), 10),
+		messageLimiter: rate.NewLimiter(rate.Limit(1), 5),
 	}
 }
 
@@ -117,9 +123,21 @@ func (c *Client) Run() {
 			return
 		}
 
+		if !c.commandLimiter.Allow() {
+			c.Send("ERR command rate exceeded")
+			return // disconnect this client after exceeding the command limit
+		}
+
 		cmd, ok := protocol.ParseCommand(message)
 		if !ok {
 			continue
+		}
+
+		if cmd.Name == "MSG" || cmd.Name == "DM" {
+			if !c.messageLimiter.Allow() {
+				c.Send("ERR message rate exceeded")
+				continue
+			}
 		}
 
 		switch cmd.Name {
