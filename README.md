@@ -157,11 +157,12 @@ Create a local environment file and replace the example database password:
 cp .env.example .env
 ```
 
-The Compose setup starts PostgreSQL with a persistent volume and waits for it
-to become healthy before starting the chat container. PostgreSQL is not
-published to the host. The `DATABASE_URL` is provided to the chat container
-for the upcoming account repository integration; the current server does not
-yet connect to the database.
+The Compose setup starts PostgreSQL with a persistent volume, waits for it to
+become healthy, and runs the Goose migration service before starting chat.
+PostgreSQL is not published to the host. Goose applies migrations from
+`migrations/`; applied migrations are not run again. `DATABASE_URL` is
+provided to the migration service and chat container. The chat server does not
+yet query the database for accounts.
 
 ```bash
 docker compose up --build
