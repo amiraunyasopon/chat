@@ -1,6 +1,7 @@
 # TLS development credentials
 server.key
 server.crt
+.env
 
 # Go build output
 /bin/

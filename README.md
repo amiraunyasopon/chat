@@ -151,6 +151,18 @@ variables. `TLS_CERT_FILE` and `TLS_KEY_FILE` default to `server.crt` and
 
 ## Run with Docker Compose
 
+Create a local environment file and replace the example database password:
+
+```bash
+cp .env.example .env
+```
+
+The Compose setup starts PostgreSQL with a persistent volume and waits for it
+to become healthy before starting the chat container. PostgreSQL is not
+published to the host. The `DATABASE_URL` is provided to the chat container
+for the upcoming account repository integration; the current server does not
+yet connect to the database.
+
 ```bash
 docker compose up --build
 ```
@@ -163,4 +175,6 @@ docker compose down
 ```
 
 Docker Compose mounts `server.crt` and `server.key` read-only into the
-container and publishes ports `8080` and `8081`.
+container and publishes ports `8080` and `8081`. The database volume persists
+between restarts; `docker compose down -v` removes it and deletes local
+database data.
