@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"chat/internal/account"
+	"chat/internal/fanout"
 	"chat/internal/history"
 	"chat/internal/hub"
 	"chat/internal/protocol"
@@ -67,7 +68,7 @@ func TestWebSocketRejectsOversizedFrame(t *testing.T) {
 }
 
 func TestWebSocketRequiresLoginAndRejectsSecondAccountConnection(t *testing.T) {
-	h := hub.New(websocketHistoryRepositoryStub{})
+	h := hub.New(websocketHistoryRepositoryStub{}, websocketFanoutBrokerStub{})
 	go h.Run()
 
 	server := httptest.NewServer(New(
@@ -117,8 +118,12 @@ func (websocketHistoryRepositoryStub) SaveRoomMessage(context.Context, account.U
 	return nil
 }
 
-func (websocketHistoryRepositoryStub) SaveDirectMessage(context.Context, account.User, account.User, string) error {
-	return nil
+func (websocketHistoryRepositoryStub) SaveDirectMessage(
+	_ context.Context,
+	_ account.User,
+	recipientUsername, _ string,
+) (account.User, error) {
+	return account.User{ID: account.UserID(recipientUsername), Username: recipientUsername}, nil
 }
 
 func (websocketHistoryRepositoryStub) DefaultRoomHistory(context.Context, int) ([]history.Message, error) {
@@ -128,6 +133,12 @@ func (websocketHistoryRepositoryStub) DefaultRoomHistory(context.Context, int) (
 func (websocketHistoryRepositoryStub) DirectHistory(context.Context, account.UserID, string, int) ([]history.Message, error) {
 	return nil, nil
 }
+
+type websocketFanoutBrokerStub struct{}
+
+func (websocketFanoutBrokerStub) Publish(context.Context, fanout.Event) error { return nil }
+func (websocketFanoutBrokerStub) Events() <-chan fanout.Event                 { return nil }
+func (websocketFanoutBrokerStub) Close() error                                { return nil }
 
 func sendWebSocketCommand(t *testing.T, conn *websocket.Conn, command string) string {
 	t.Helper()

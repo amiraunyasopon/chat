@@ -14,6 +14,7 @@ import (
 
 	"chat/internal/account"
 	"chat/internal/client"
+	"chat/internal/fanout"
 	"chat/internal/history"
 	"chat/internal/httpserver"
 	"chat/internal/hub"
@@ -68,13 +69,21 @@ func Run() error {
 	defer dbPool.Close()
 	accountService := account.NewService(account.NewPostgresRepository(dbPool))
 
+	redisCtx, cancelRedisConnect := context.WithTimeout(context.Background(), 10*time.Second)
+	fanoutBroker, err := fanout.NewRedisBroker(redisCtx, os.Getenv("REDIS_URL"))
+	cancelRedisConnect()
+	if err != nil {
+		return fmt.Errorf("initialize Redis fanout: %w", err)
+	}
+	defer fanoutBroker.Close()
+
 	listener, err := tls.Listen("tcp", ":"+chatPort, config)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
 
-	h := hub.New(history.NewPostgresRepository(dbPool))
+	h := hub.New(history.NewPostgresRepository(dbPool), fanoutBroker)
 	go h.Run()
 
 	go func() {

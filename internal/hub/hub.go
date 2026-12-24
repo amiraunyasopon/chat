@@ -13,12 +13,14 @@ import (
 
 	"chat/internal/account"
 	"chat/internal/client"
+	"chat/internal/fanout"
 	"chat/internal/history"
 )
 
 const defaultRoomName = history.DefaultRoomName
 const maxRoomNameLen = 16
 const historyOperationTimeout = 5 * time.Second
+const fanoutOperationTimeout = 5 * time.Second
 
 type Event interface {
 	isEvent()
@@ -66,6 +68,10 @@ type directHistoryEvent struct {
 	r client.DirectHistoryRequest
 }
 
+type remoteMessageEvent struct {
+	message fanout.Event
+}
+
 func (joinEvent) isEvent()          {}
 func (leaveEvent) isEvent()         {}
 func (messageEvent) isEvent()       {}
@@ -76,6 +82,7 @@ func (listClientsEvent) isEvent()   {}
 func (listRoomsEvent) isEvent()     {}
 func (roomHistoryEvent) isEvent()   {}
 func (directHistoryEvent) isEvent() {}
+func (remoteMessageEvent) isEvent() {}
 
 type Hub struct {
 	clients     map[*client.Client]account.User
@@ -83,17 +90,19 @@ type Hub struct {
 	activeUsers map[account.UserID]*client.Client
 	events      chan Event
 	history     history.Repository
+	fanout      fanout.Broker
 	rooms       map[string]*Room         // roomName : Room
 	clientRoom  map[*client.Client]*Room // client : Room
 }
 
-func New(historyRepository history.Repository) *Hub {
+func New(historyRepository history.Repository, fanoutBroker fanout.Broker) *Hub {
 	h := &Hub{
 		clients:     make(map[*client.Client]account.User),
 		usernames:   make(map[string]*client.Client),
 		activeUsers: make(map[account.UserID]*client.Client),
 		events:      make(chan Event, 16),
 		history:     historyRepository,
+		fanout:      fanoutBroker,
 		rooms:       make(map[string]*Room),
 		clientRoom:  make(map[*client.Client]*Room),
 	}
@@ -131,6 +140,18 @@ func (h *Hub) DirectHistory(r client.DirectHistoryRequest) {
 }
 
 func (h *Hub) Run() {
+	runDone := make(chan struct{})
+	defer close(runDone)
+	go func() {
+		for message := range h.fanout.Events() {
+			select {
+			case h.events <- remoteMessageEvent{message: message}:
+			case <-runDone:
+				return
+			}
+		}
+	}()
+
 	for e := range h.events {
 		switch ev := e.(type) {
 		case joinEvent:
@@ -178,6 +199,15 @@ func (h *Hub) Run() {
 				}
 				line := fmt.Sprintf("%s: %s", formatIdentity(user), ev.m.Text)
 				h.sendToAllExcept(room, ev.m.From, line)
+				if err := h.publishLiveMessage(fanout.Event{
+					Kind:   fanout.RoomMessage,
+					Room:   room.name,
+					Sender: user,
+					Text:   ev.m.Text,
+				}); err != nil {
+					log.Printf("Room message Redis fanout failed: %v", err)
+					ev.m.From.Send("ERR message saved, but cross-server delivery failed")
+				}
 			}
 		case nickEvent:
 			user, ok := h.clients[ev.n.User]
@@ -190,25 +220,35 @@ func (h *Hub) Run() {
 		case directMessageEvent:
 			if user, ok := h.clients[ev.d.From]; ok {
 				line := fmt.Sprintf("%s: %s", formatIdentity(user), ev.d.Text)
-				recipient, ok := h.findUsername(ev.d.To)
-				if !ok {
-					ev.d.From.Send("ERR unknown recipient")
-					continue
-				}
-				recipientUser, ok := h.clients[recipient]
-				if !ok {
+				username, err := account.NormalizeUsername(strings.TrimPrefix(ev.d.To, "@"))
+				if err != nil {
 					ev.d.From.Send("ERR unknown recipient")
 					continue
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), historyOperationTimeout)
-				err := h.history.SaveDirectMessage(ctx, user, recipientUser, ev.d.Text)
+				recipientUser, err := h.history.SaveDirectMessage(ctx, user, username, ev.d.Text)
 				cancel()
+				if errors.Is(err, history.ErrParticipantNotFound) {
+					ev.d.From.Send("ERR unknown recipient")
+					continue
+				}
 				if err != nil {
 					log.Printf("Direct message persistence failed: %v", err)
 					ev.d.From.Send("ERR message could not be saved")
 					continue
 				}
-				recipient.Send(line)
+				if recipient, ok := h.activeUsers[recipientUser.ID]; ok {
+					recipient.Send(line)
+				}
+				if err := h.publishLiveMessage(fanout.Event{
+					Kind:        fanout.DirectMessage,
+					RecipientID: recipientUser.ID,
+					Sender:      user,
+					Text:        ev.d.Text,
+				}); err != nil {
+					log.Printf("Direct message Redis fanout failed: %v", err)
+					ev.d.From.Send("ERR message saved, but cross-server delivery failed")
+				}
 			}
 		case joinRoomEvent:
 			if user, ok := h.clients[ev.s.User]; ok {
@@ -310,9 +350,37 @@ func (h *Hub) Run() {
 				continue
 			}
 			h.sendHistory(ev.r.User, "DM with @"+username, messages)
+		case remoteMessageEvent:
+			h.deliverRemoteMessage(ev.message)
 		default:
 			log.Printf("Hub: unknown event type %T", e)
 		}
+	}
+}
+
+func (h *Hub) publishLiveMessage(message fanout.Event) error {
+	ctx, cancel := context.WithTimeout(context.Background(), fanoutOperationTimeout)
+	defer cancel()
+	return h.fanout.Publish(ctx, message)
+}
+
+func (h *Hub) deliverRemoteMessage(message fanout.Event) {
+	line := fmt.Sprintf("%s: %s", formatIdentity(message.Sender), message.Text)
+	switch message.Kind {
+	case fanout.RoomMessage:
+		room, ok := h.findRoom(message.Room)
+		if !ok {
+			return
+		}
+		for c := range room.clients {
+			c.Send(line)
+		}
+	case fanout.DirectMessage:
+		if recipient, ok := h.activeUsers[message.RecipientID]; ok {
+			recipient.Send(line)
+		}
+	default:
+		log.Printf("Hub: unknown Redis fanout event kind %q", message.Kind)
 	}
 }
 
@@ -336,15 +404,6 @@ func (h *Hub) sendToAllExcept(room *Room, skip *client.Client, line string) {
 		}
 		c.Send(line)
 	}
-}
-
-func (h *Hub) findUsername(username string) (*client.Client, bool) {
-	normalized, err := account.NormalizeUsername(strings.TrimPrefix(username, "@"))
-	if err != nil {
-		return nil, false
-	}
-	user, ok := h.usernames[normalized]
-	return user, ok
 }
 
 func formatIdentity(user account.User) string {

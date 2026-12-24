@@ -26,7 +26,7 @@ type Message struct {
 
 type Repository interface {
 	SaveRoomMessage(ctx context.Context, sender account.User, text string) error
-	SaveDirectMessage(ctx context.Context, sender, recipient account.User, text string) error
+	SaveDirectMessage(ctx context.Context, sender account.User, recipientUsername, text string) (account.User, error)
 	DefaultRoomHistory(ctx context.Context, limit int) ([]Message, error)
 	DirectHistory(ctx context.Context, requesterID account.UserID, username string, limit int) ([]Message, error)
 }

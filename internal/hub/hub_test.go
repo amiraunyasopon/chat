@@ -6,16 +6,18 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"testing"
 
 	"chat/internal/account"
 	"chat/internal/client"
+	"chat/internal/fanout"
 	"chat/internal/history"
 	"chat/internal/ratelimit"
 )
 
 func TestHubAllowsOnlyOneActiveConnectionPerAccount(t *testing.T) {
-	h := New(newMemoryHistoryRepository())
+	h := New(newMemoryHistoryRepository(), newTestFanoutBroker())
 	runDone := make(chan struct{})
 	go func() {
 		h.Run()
@@ -63,7 +65,11 @@ func TestHubAllowsOnlyOneActiveConnectionPerAccount(t *testing.T) {
 }
 
 func TestHubFormatsMessagesFromReusableProfiles(t *testing.T) {
-	h := New(newMemoryHistoryRepository())
+	historyRepository := newMemoryHistoryRepository()
+	aliceUser := account.User{ID: "alice-id", Username: "alice", DisplayName: "Alice Smith"}
+	bobUser := account.User{ID: "bob-id", Username: "bob", DisplayName: "Bob Jones"}
+	historyRepository.addUsers(aliceUser, bobUser)
+	h := New(historyRepository, newTestFanoutBroker())
 	runDone := make(chan struct{})
 	go func() {
 		h.Run()
@@ -72,9 +78,6 @@ func TestHubFormatsMessagesFromReusableProfiles(t *testing.T) {
 
 	alice, alicePeer, aliceReader := newHubTestClient(h)
 	bob, bobPeer, bobReader := newHubTestClient(h)
-	aliceUser := account.User{ID: "alice-id", Username: "alice", DisplayName: "Alice Smith"}
-	bobUser := account.User{ID: "bob-id", Username: "bob", DisplayName: "Bob Jones"}
-
 	if !h.Register(alice, aliceUser) {
 		t.Fatal("alice was not admitted")
 	}
@@ -128,7 +131,10 @@ func TestHubFormatsMessagesFromReusableProfiles(t *testing.T) {
 
 func TestHubPersistsAndRetrievesRoomAndParticipantHistory(t *testing.T) {
 	historyRepository := newMemoryHistoryRepository()
-	h := New(historyRepository)
+	aliceUser := account.User{ID: "alice-id", Username: "alice", DisplayName: "Alice"}
+	bobUser := account.User{ID: "bob-id", Username: "bob", DisplayName: "Bob"}
+	historyRepository.addUsers(aliceUser, bobUser)
+	h := New(historyRepository, newTestFanoutBroker())
 	runDone := make(chan struct{})
 	go func() {
 		h.Run()
@@ -137,8 +143,6 @@ func TestHubPersistsAndRetrievesRoomAndParticipantHistory(t *testing.T) {
 
 	alice, alicePeer, aliceReader := newHubTestClient(h)
 	bob, bobPeer, bobReader := newHubTestClient(h)
-	aliceUser := account.User{ID: "alice-id", Username: "alice", DisplayName: "Alice"}
-	bobUser := account.User{ID: "bob-id", Username: "bob", DisplayName: "Bob"}
 	if !h.Register(alice, aliceUser) {
 		t.Fatal("alice was not admitted")
 	}
@@ -191,7 +195,7 @@ func TestHubPersistsAndRetrievesRoomAndParticipantHistory(t *testing.T) {
 }
 
 func TestHubOnlyAllowsDefaultRoomHistoryInLobby(t *testing.T) {
-	h := New(newMemoryHistoryRepository())
+	h := New(newMemoryHistoryRepository(), newTestFanoutBroker())
 	runDone := make(chan struct{})
 	go func() {
 		h.Run()
@@ -237,6 +241,128 @@ func assertHubHistory(t *testing.T, reader *bufio.Reader, header string, message
 	}
 }
 
+func TestHubFansOutRoomAndDirectMessagesAcrossInstances(t *testing.T) {
+	bus := newMemoryFanoutBus()
+	aliceBroker := bus.newBroker()
+	bobBroker := bus.newBroker()
+	repository := newMemoryHistoryRepository()
+	aliceUser := account.User{ID: "alice-id", Username: "alice", DisplayName: "Alice"}
+	bobUser := account.User{ID: "bob-id", Username: "bob", DisplayName: "Bob"}
+	repository.addUsers(aliceUser, bobUser)
+	aliceHub := New(repository, aliceBroker)
+	bobHub := New(repository, bobBroker)
+	aliceDone := startHub(aliceHub)
+	bobDone := startHub(bobHub)
+
+	alice, alicePeer, aliceReader := newHubTestClient(aliceHub)
+	bob, bobPeer, bobReader := newHubTestClient(bobHub)
+	if !aliceHub.Register(alice, aliceUser) {
+		t.Fatal("alice was not admitted on server one")
+	}
+	readHubLine(t, aliceReader)
+	if !bobHub.Register(bob, bobUser) {
+		t.Fatal("bob was not admitted on server two")
+	}
+	readHubLine(t, bobReader)
+
+	aliceHub.Broadcast(client.Message{From: alice, Text: "room across servers"})
+	if got := readHubLine(t, bobReader); got != "Alice (@alice): room across servers" {
+		t.Fatalf("cross-server room message = %q", got)
+	}
+	aliceHub.DirectMessage(client.DirectMessage{From: alice, To: "bob", Text: "DM across servers"})
+	if got := readHubLine(t, bobReader); got != "Alice (@alice): DM across servers" {
+		t.Fatalf("cross-server DM = %q", got)
+	}
+
+	aliceHub.Unregister(alice)
+	if _, err := aliceReader.ReadString('\n'); !errors.Is(err, io.EOF) {
+		t.Fatalf("alice shutdown error = %v, want EOF", err)
+	}
+	bobHub.Unregister(bob)
+	if _, err := bobReader.ReadString('\n'); !errors.Is(err, io.EOF) {
+		t.Fatalf("bob shutdown error = %v, want EOF", err)
+	}
+	alicePeer.Close()
+	bobPeer.Close()
+	_ = aliceBroker.Close()
+	_ = bobBroker.Close()
+	close(aliceHub.events)
+	close(bobHub.events)
+	<-aliceDone
+	<-bobDone
+}
+
+func startHub(h *Hub) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		h.Run()
+		close(done)
+	}()
+	return done
+}
+
+type memoryFanoutBus struct {
+	mu      sync.Mutex
+	brokers map[*memoryFanoutBroker]struct{}
+}
+
+type memoryFanoutBroker struct {
+	bus    *memoryFanoutBus
+	events chan fanout.Event
+}
+
+func newMemoryFanoutBus() *memoryFanoutBus {
+	return &memoryFanoutBus{brokers: make(map[*memoryFanoutBroker]struct{})}
+}
+
+func (b *memoryFanoutBus) newBroker() *memoryFanoutBroker {
+	broker := &memoryFanoutBroker{bus: b, events: make(chan fanout.Event, 16)}
+	b.mu.Lock()
+	b.brokers[broker] = struct{}{}
+	b.mu.Unlock()
+	return broker
+}
+
+func newTestFanoutBroker() *memoryFanoutBroker {
+	return &memoryFanoutBroker{}
+}
+
+func (b *memoryFanoutBroker) Publish(ctx context.Context, event fanout.Event) error {
+	if b.bus == nil {
+		return nil
+	}
+	b.bus.mu.Lock()
+	defer b.bus.mu.Unlock()
+	for subscriber := range b.bus.brokers {
+		if subscriber == b {
+			continue
+		}
+		select {
+		case subscriber.events <- event:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (b *memoryFanoutBroker) Events() <-chan fanout.Event {
+	return b.events
+}
+
+func (b *memoryFanoutBroker) Close() error {
+	if b.bus == nil {
+		return nil
+	}
+	b.bus.mu.Lock()
+	defer b.bus.mu.Unlock()
+	if _, ok := b.bus.brokers[b]; ok {
+		delete(b.bus.brokers, b)
+		close(b.events)
+	}
+	return nil
+}
+
 type memoryHistoryRepository struct {
 	users   map[account.UserID]account.User
 	rooms   []history.Message
@@ -250,6 +376,12 @@ func newMemoryHistoryRepository() *memoryHistoryRepository {
 	}
 }
 
+func (r *memoryHistoryRepository) addUsers(users ...account.User) {
+	for _, user := range users {
+		r.users[user.ID] = user
+	}
+}
+
 func (r *memoryHistoryRepository) SaveRoomMessage(_ context.Context, sender account.User, text string) error {
 	r.users[sender.ID] = sender
 	r.rooms = append(r.rooms, historyMessage(sender, text))
@@ -258,16 +390,25 @@ func (r *memoryHistoryRepository) SaveRoomMessage(_ context.Context, sender acco
 
 func (r *memoryHistoryRepository) SaveDirectMessage(
 	_ context.Context,
-	sender, recipient account.User,
-	text string,
-) error {
+	sender account.User,
+	recipientUsername, text string,
+) (account.User, error) {
+	var recipient account.User
+	for _, user := range r.users {
+		if user.Username == recipientUsername {
+			recipient = user
+			break
+		}
+	}
+	if recipient.ID == "" {
+		return account.User{}, history.ErrParticipantNotFound
+	}
 	r.users[sender.ID] = sender
-	r.users[recipient.ID] = recipient
 	r.directs[directHistoryKey(sender.ID, recipient.ID)] = append(
 		r.directs[directHistoryKey(sender.ID, recipient.ID)],
 		historyMessage(sender, text),
 	)
-	return nil
+	return recipient, nil
 }
 
 func (r *memoryHistoryRepository) DefaultRoomHistory(_ context.Context, limit int) ([]history.Message, error) {

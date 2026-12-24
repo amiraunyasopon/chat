@@ -65,13 +65,17 @@ func TestPostgresRepositoryIntegration(t *testing.T) {
 			t.Fatalf("SaveRoomMessage(%q) error = %v", text, err)
 		}
 	}
-	if err := repository.SaveDirectMessage(ctx, alice, bob, "alice to bob"); err != nil {
+	resolvedBob, err := repository.SaveDirectMessage(ctx, alice, bob.Username, "alice to bob")
+	if err != nil {
 		t.Fatalf("SaveDirectMessage(alice to bob) error = %v", err)
 	}
-	if err := repository.SaveDirectMessage(ctx, bob, alice, "bob to alice"); err != nil {
+	if resolvedBob != bob {
+		t.Fatalf("SaveDirectMessage() recipient = %#v, want %#v", resolvedBob, bob)
+	}
+	if _, err := repository.SaveDirectMessage(ctx, bob, alice.Username, "bob to alice"); err != nil {
 		t.Fatalf("SaveDirectMessage(bob to alice) error = %v", err)
 	}
-	if err := repository.SaveDirectMessage(ctx, alice, charlie, "alice to charlie"); err != nil {
+	if _, err := repository.SaveDirectMessage(ctx, alice, charlie.Username, "alice to charlie"); err != nil {
 		t.Fatalf("SaveDirectMessage(alice to charlie) error = %v", err)
 	}
 
@@ -107,6 +111,9 @@ func TestPostgresRepositoryIntegration(t *testing.T) {
 	}
 	if _, err := repository.DirectHistory(ctx, alice.ID, prefix+"_missing", 20); !errors.Is(err, ErrParticipantNotFound) {
 		t.Fatalf("DirectHistory(missing user) error = %v, want %v", err, ErrParticipantNotFound)
+	}
+	if _, err := repository.SaveDirectMessage(ctx, alice, prefix+"_missing", "unknown"); !errors.Is(err, ErrParticipantNotFound) {
+		t.Fatalf("SaveDirectMessage(missing user) error = %v, want %v", err, ErrParticipantNotFound)
 	}
 	if _, err := repository.DefaultRoomHistory(ctx, MaxLimit+1); !errors.Is(err, ErrInvalidLimit) {
 		t.Fatalf("DefaultRoomHistory(invalid limit) error = %v, want %v", err, ErrInvalidLimit)

@@ -5,6 +5,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     ports:
       - "8080:8080"
       - "8081:8081"
@@ -17,6 +19,18 @@ services:
       TLS_CERT_FILE: /tls/server.crt
       TLS_KEY_FILE: /tls/server.key
       DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/chat?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
 
   migrate:
     build:
@@ -51,6 +65,18 @@ services:
         condition: service_completed_successfully
     environment:
       TEST_DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@test-db:5432/chat_test?sslmode=disable
+
+  redis-integration:
+    profiles: ["test"]
+    build:
+      context: .
+      target: build
+    command: ["go", "test", "./internal/fanout", "-run", "^TestRedisBrokerIntegration$", "-count=1"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      TEST_REDIS_URL: redis://redis:6379/0
 
   test-migrate:
     profiles: ["test"]

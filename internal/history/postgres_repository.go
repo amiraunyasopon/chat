@@ -41,19 +41,39 @@ func (r *PostgresRepository) SaveRoomMessage(ctx context.Context, sender account
 
 func (r *PostgresRepository) SaveDirectMessage(
 	ctx context.Context,
-	sender, recipient account.User,
-	text string,
-) error {
-	_, err := r.db.Exec(ctx, `
+	sender account.User,
+	recipientUsername, text string,
+) (account.User, error) {
+	normalizedUsername, err := account.NormalizeUsername(recipientUsername)
+	if err != nil {
+		return account.User{}, err
+	}
+
+	var recipientID string
+	var recipient account.User
+	err = r.db.QueryRow(ctx, `
+		SELECT id::text, username, display_name
+		FROM users
+		WHERE username = $1
+	`, normalizedUsername).Scan(&recipientID, &recipient.Username, &recipient.DisplayName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account.User{}, ErrParticipantNotFound
+	}
+	if err != nil {
+		return account.User{}, fmt.Errorf("find direct message recipient: %w", err)
+	}
+	recipient.ID = account.UserID(recipientID)
+
+	_, err = r.db.Exec(ctx, `
 		INSERT INTO message_history (
 			sender_id, sender_display_name, recipient_id, body
 		)
 		VALUES ($1::uuid, $2, $3::uuid, $4)
 	`, string(sender.ID), sender.DisplayName, string(recipient.ID), text)
 	if err != nil {
-		return fmt.Errorf("save direct message: %w", err)
+		return account.User{}, fmt.Errorf("save direct message: %w", err)
 	}
-	return nil
+	return recipient, nil
 }
 
 func (r *PostgresRepository) DefaultRoomHistory(ctx context.Context, limit int) ([]Message, error) {
