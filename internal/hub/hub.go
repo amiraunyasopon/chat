@@ -64,9 +64,8 @@ func (listClientsEvent) isEvent()   {}
 func (listRoomsEvent) isEvent()     {}
 
 type Hub struct {
-	clients     map[*client.Client]string // client : nick
-	nicks       map[string]*client.Client // nick : client
-	userIDs     map[*client.Client]account.UserID
+	clients     map[*client.Client]account.User
+	usernames   map[string]*client.Client
 	activeUsers map[account.UserID]*client.Client
 	events      chan Event
 	rooms       map[string]*Room         // roomName : Room
@@ -75,9 +74,8 @@ type Hub struct {
 
 func New() *Hub {
 	h := &Hub{
-		clients:     make(map[*client.Client]string),
-		nicks:       make(map[string]*client.Client),
-		userIDs:     make(map[*client.Client]account.UserID),
+		clients:     make(map[*client.Client]account.User),
+		usernames:   make(map[string]*client.Client),
 		activeUsers: make(map[account.UserID]*client.Client),
 		events:      make(chan Event, 16),
 		rooms:       make(map[string]*Room),
@@ -117,60 +115,52 @@ func (h *Hub) Run() {
 		switch ev := e.(type) {
 		case joinEvent:
 			_, active := h.activeUsers[ev.user.ID]
-			if ev.user.ID == "" || active || h.nameTaken(ev.user.Username, nil) {
+			_, usernameTaken := h.usernames[ev.user.Username]
+			if ev.user.ID == "" || active || usernameTaken {
 				ev.accepted <- false
 				continue
 			}
-			name := ev.user.Username
-			h.clients[ev.c] = name
-			h.nicks[name] = ev.c
-			h.userIDs[ev.c] = ev.user.ID
+			h.clients[ev.c] = ev.user
+			h.usernames[ev.user.Username] = ev.c
 			h.activeUsers[ev.user.ID] = ev.c
 			room := h.rooms[defaultRoomName]
 			room.clients[ev.c] = true
 			h.clientRoom[ev.c] = room
-			ev.c.Send(fmt.Sprintf("* Welcome, %s. Use NICK <name> to change it.", name))
-			line := fmt.Sprintf("* %s joined", name)
+			ev.c.Send(fmt.Sprintf("* Welcome, %s. Use NICK <name> to update your display name.", formatIdentity(ev.user)))
+			line := fmt.Sprintf("* %s joined", formatIdentity(ev.user))
 			h.sendToAllExcept(room, ev.c, line)
 			log.Printf("Hub: client joined (%d connected)", len(h.clients))
 			ev.accepted <- true
 		case leaveEvent:
-			if name, ok := h.clients[ev.c]; ok {
-				line := fmt.Sprintf("* %s left", name)
+			if user, ok := h.clients[ev.c]; ok {
+				line := fmt.Sprintf("* %s left", formatIdentity(user))
 				room := h.clientRoom[ev.c]
-				userID := h.userIDs[ev.c]
-				delete(h.nicks, h.clients[ev.c])
+				delete(h.usernames, user.Username)
 				delete(h.clients, ev.c)
-				delete(h.userIDs, ev.c)
-				delete(h.activeUsers, userID)
+				delete(h.activeUsers, user.ID)
 				h.removeFromRoom(ev.c, room)
 				h.sendToAllExcept(room, ev.c, line)
 				log.Printf("Hub: client left (%d connected)", len(h.clients))
 			}
 			ev.c.Shutdown()
 		case messageEvent:
-			if name, ok := h.clients[ev.m.From]; ok {
+			if user, ok := h.clients[ev.m.From]; ok {
 				room := h.clientRoom[ev.m.From]
-				line := fmt.Sprintf("%s: %s", name, ev.m.Text)
+				line := fmt.Sprintf("%s: %s", formatIdentity(user), ev.m.Text)
 				h.sendToAllExcept(room, ev.m.From, line)
 			}
 		case nickEvent:
-			if _, ok := h.clients[ev.n.User]; !ok {
+			user, ok := h.clients[ev.n.User]
+			if !ok {
 				continue
 			}
-			name := ev.n.Nickname
-			if !h.nameTaken(name, ev.n.User) {
-				delete(h.nicks, h.clients[ev.n.User])
-				h.clients[ev.n.User] = name
-				h.nicks[name] = ev.n.User
-				ev.n.User.Send(fmt.Sprintf("OK nickname is now %s", name))
-			} else {
-				ev.n.User.Send(fmt.Sprintf("ERR %s is taken", name))
-			}
+			user.DisplayName = ev.n.DisplayName
+			h.clients[ev.n.User] = user
+			ev.n.User.Send(fmt.Sprintf("OK display name is now %s", user.DisplayName))
 		case directMessageEvent:
-			if name, ok := h.clients[ev.d.From]; ok {
-				line := fmt.Sprintf("%s (dm): %s", name, ev.d.Text)
-				recipient, ok := h.findNick(ev.d.To)
+			if user, ok := h.clients[ev.d.From]; ok {
+				line := fmt.Sprintf("%s: %s", formatIdentity(user), ev.d.Text)
+				recipient, ok := h.findUsername(ev.d.To)
 				if !ok {
 					ev.d.From.Send("ERR unknown recipient")
 					continue
@@ -178,7 +168,7 @@ func (h *Hub) Run() {
 				recipient.Send(line)
 			}
 		case joinRoomEvent:
-			if name, ok := h.clients[ev.s.User]; ok {
+			if user, ok := h.clients[ev.s.User]; ok {
 				if err := validateRoomName(ev.s.Room); err != nil {
 					ev.s.User.Send("ERR " + err.Error())
 					continue
@@ -194,23 +184,28 @@ func (h *Hub) Run() {
 				}
 				oldRoom := h.clientRoom[ev.s.User]
 				h.removeFromRoom(ev.s.User, oldRoom)
-				left := fmt.Sprintf("* %s left", name)
+				left := fmt.Sprintf("* %s left", formatIdentity(user))
 				h.sendToAllExcept(oldRoom, ev.s.User, left)
 				room.clients[ev.s.User] = true
 				h.clientRoom[ev.s.User] = room
-				join := fmt.Sprintf("* %s joined", name)
+				join := fmt.Sprintf("* %s joined", formatIdentity(user))
 				h.sendToAllExcept(room, ev.s.User, join)
 				ev.s.User.Send(fmt.Sprintf("OK %s joined", room.name))
 			}
 		case listClientsEvent:
-			if name, ok := h.clients[ev.s.User]; ok {
+			if _, ok := h.clients[ev.s.User]; ok {
 				room := h.clientRoom[ev.s.User]
 				clientNames := make([]string, 0, len(room.clients))
 				for c := range room.clients {
-					if h.clients[c] == name {
-						clientNames = append(clientNames, fmt.Sprintf("* %s", name))
+					if user, ok := h.clients[c]; ok {
+						name := formatIdentity(user)
+						if c == ev.s.User {
+							clientNames = append(clientNames, fmt.Sprintf("* %s", name))
+						} else {
+							clientNames = append(clientNames, name)
+						}
 					} else {
-						clientNames = append(clientNames, h.clients[c])
+						continue
 					}
 				}
 				sort.Strings(clientNames)
@@ -246,22 +241,17 @@ func (h *Hub) sendToAllExcept(room *Room, skip *client.Client, line string) {
 	}
 }
 
-func (h *Hub) nameTaken(name string, except *client.Client) bool {
-	for c, n := range h.clients {
-		if c != except && strings.EqualFold(n, name) {
-			return true
-		}
+func (h *Hub) findUsername(username string) (*client.Client, bool) {
+	normalized, err := account.NormalizeUsername(strings.TrimPrefix(username, "@"))
+	if err != nil {
+		return nil, false
 	}
-	return false
+	user, ok := h.usernames[normalized]
+	return user, ok
 }
 
-func (h *Hub) findNick(name string) (*client.Client, bool) {
-	for nick, c := range h.nicks {
-		if strings.EqualFold(nick, name) {
-			return c, true
-		}
-	}
-	return nil, false
+func formatIdentity(user account.User) string {
+	return fmt.Sprintf("%s (@%s)", user.DisplayName, user.Username)
 }
 
 func (h *Hub) findRoom(name string) (*Room, bool) {

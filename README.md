@@ -131,11 +131,13 @@ QUIT
 ```
 
 Registration creates the account but does not log the client in; send `LOGIN`
-afterward. Usernames are case-insensitive, and the canonical username is used
-as the initial chat nickname. After login, `NICK` can change the session
-nickname. An account can have only one active connection. Passwords must be at
-least 8 Unicode characters and no more than 1024 bytes; they are stored as
-Argon2id hashes, not plaintext.
+afterward. Usernames are case-insensitive. Messages identify the sender as
+`Display Name (@username)`, and DMs address the recipient by username.
+`NICK <display name>` updates the account profile and persists across
+connections. Display names are trimmed, limited to 32 Unicode code points,
+and cannot contain control characters. An account can have only one active
+connection. Passwords must be at least 8 Unicode characters and no more than
+1024 bytes; they are stored as Argon2id hashes, not plaintext.
 
 ### Chat commands
 
@@ -155,8 +157,8 @@ For an existing account, send only `LOGIN`. Once authenticated, use:
 - `PING`
 - `ECHO <text>`
 - `MSG <text>`
-- `NICK <name>`
-- `DM <user> <text>`
+- `NICK <display name>`
+- `DM <username> <text>`
 - `JOIN <room>`
 - `LEAVE`
 - `WHO`
@@ -208,8 +210,8 @@ The Compose setup starts PostgreSQL with a persistent volume, waits for it to
 become healthy, and runs the Goose migration service before starting chat.
 PostgreSQL is not published to the host. Goose applies migrations from
 `migrations/`; applied migrations are not run again. `DATABASE_URL` is
-provided to the migration service and chat container. The chat server does not
-yet query the database for accounts.
+provided to the migration service and chat container; the account service uses
+the database for registration, login, and profile updates.
 
 ```bash
 docker compose up --build

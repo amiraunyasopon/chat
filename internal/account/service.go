@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -22,6 +23,7 @@ const (
 	argonKeyLength       = 32
 	minPasswordRunes     = 8
 	maxPasswordBytes     = 1024
+	maxDisplayNameRunes  = 32
 	maxStoredMemoryKiB   = 128 * 1024
 	maxStoredIterations  = 10
 	maxStoredParallelism = 8
@@ -85,6 +87,19 @@ func (s *AccountService) Login(ctx context.Context, username, password string) (
 	return user, nil
 }
 
+func (s *AccountService) UpdateDisplayName(ctx context.Context, userID UserID, displayName string) (User, error) {
+	displayName, err := normalizeDisplayName(displayName)
+	if err != nil {
+		return User{}, err
+	}
+
+	user, err := s.repository.UpdateDisplayName(ctx, userID, displayName)
+	if err != nil {
+		return User{}, fmt.Errorf("update account display name: %w", err)
+	}
+	return user, nil
+}
+
 func validatePassword(password string) error {
 	if !utf8.ValidString(password) ||
 		utf8.RuneCountInString(password) < minPasswordRunes ||
@@ -92,6 +107,21 @@ func validatePassword(password string) error {
 		return ErrInvalidPassword
 	}
 	return nil
+}
+
+func normalizeDisplayName(displayName string) (string, error) {
+	displayName = strings.TrimSpace(displayName)
+	if !utf8.ValidString(displayName) ||
+		displayName == "" ||
+		utf8.RuneCountInString(displayName) > maxDisplayNameRunes {
+		return "", ErrInvalidDisplayName
+	}
+	for _, character := range displayName {
+		if unicode.IsControl(character) {
+			return "", ErrInvalidDisplayName
+		}
+	}
+	return displayName, nil
 }
 
 func hashPassword(password string) ([]byte, error) {

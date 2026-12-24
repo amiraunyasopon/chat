@@ -16,7 +16,9 @@ type serviceRepositoryStub struct {
 	lookupUsername  string
 	createErr       error
 	findErr         error
+	updateErr       error
 	createCalls     int
+	updateCalls     int
 }
 
 func (s *serviceRepositoryStub) Create(
@@ -38,6 +40,18 @@ func (s *serviceRepositoryStub) Create(
 func (s *serviceRepositoryStub) FindByUsername(_ context.Context, normalizedUsername string) (User, []byte, error) {
 	s.lookupUsername = normalizedUsername
 	return s.user, s.passwordHash, s.findErr
+}
+
+func (s *serviceRepositoryStub) UpdateDisplayName(_ context.Context, userID UserID, displayName string) (User, error) {
+	s.updateCalls++
+	if s.updateErr != nil {
+		return User{}, s.updateErr
+	}
+	if s.user.ID != userID {
+		return User{}, ErrAccountNotFound
+	}
+	s.user.DisplayName = displayName
+	return s.user, nil
 }
 
 func TestAccountServiceRegisterAndLogin(t *testing.T) {
@@ -68,6 +82,21 @@ func TestAccountServiceRegisterAndLogin(t *testing.T) {
 	}
 	if repository.lookupUsername != "alice_7" {
 		t.Fatalf("Login() looked up username %q, want normalized username", repository.lookupUsername)
+	}
+
+	updated, err := service.UpdateDisplayName(context.Background(), registered.ID, "Alice Profile")
+	if err != nil {
+		t.Fatalf("UpdateDisplayName() error = %v", err)
+	}
+	if updated.DisplayName != "Alice Profile" {
+		t.Fatalf("UpdateDisplayName() display name = %q", updated.DisplayName)
+	}
+	loggedIn, err = service.Login(context.Background(), "alice_7", password)
+	if err != nil {
+		t.Fatalf("Login() after profile update error = %v", err)
+	}
+	if loggedIn.DisplayName != "Alice Profile" {
+		t.Fatalf("Login() display name = %q, want persisted profile", loggedIn.DisplayName)
 	}
 
 	if _, err := service.Login(context.Background(), "alice_7", "wrong password"); !errors.Is(err, ErrInvalidCredentials) {
@@ -109,6 +138,35 @@ func TestValidatePasswordCountsUnicodeCodePoints(t *testing.T) {
 	}
 	if err := validatePassword(strings.Repeat("界", 7)); !errors.Is(err, ErrInvalidPassword) {
 		t.Fatalf("validatePassword() error for 7 Unicode characters = %v, want %v", err, ErrInvalidPassword)
+	}
+}
+
+func TestAccountServiceUpdateDisplayName(t *testing.T) {
+	repository := &serviceRepositoryStub{
+		user: User{ID: "user-id", Username: "alice", DisplayName: "Alice"},
+	}
+	service := NewService(repository)
+
+	user, err := service.UpdateDisplayName(context.Background(), "user-id", "  Alice Example  ")
+	if err != nil {
+		t.Fatalf("UpdateDisplayName() error = %v", err)
+	}
+	if user.DisplayName != "Alice Example" {
+		t.Fatalf("UpdateDisplayName() display name = %q", user.DisplayName)
+	}
+
+	for _, displayName := range []string{
+		"",
+		strings.Repeat("x", maxDisplayNameRunes+1),
+		"bad\nname",
+		string([]byte{0xff}),
+	} {
+		if _, err := service.UpdateDisplayName(context.Background(), "user-id", displayName); !errors.Is(err, ErrInvalidDisplayName) {
+			t.Errorf("UpdateDisplayName(%q) error = %v, want %v", displayName, err, ErrInvalidDisplayName)
+		}
+	}
+	if repository.updateCalls != 1 {
+		t.Fatalf("repository update calls = %d, want 1 valid update", repository.updateCalls)
 	}
 }
 

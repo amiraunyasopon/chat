@@ -76,6 +76,34 @@ func (r *PostgresRepository) FindByUsername(
 	return user, passwordHash, nil
 }
 
+func (r *PostgresRepository) UpdateDisplayName(
+	ctx context.Context,
+	userID UserID,
+	displayName string,
+) (User, error) {
+	var id string
+	var user User
+	err := r.db.QueryRow(ctx, `
+		UPDATE users
+		SET display_name = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1::uuid
+		RETURNING id::text, username, display_name
+	`, string(userID), displayName).Scan(
+		&id,
+		&user.Username,
+		&user.DisplayName,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrAccountNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("update account display name: %w", err)
+	}
+
+	user.ID = UserID(id)
+	return user, nil
+}
+
 func mapCreateError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

@@ -74,6 +74,21 @@ func TestPostgresRepositoryIntegration(t *testing.T) {
 		t.Fatalf("FindByUsername() password hash = %v, want %v", foundHash, passwordHash)
 	}
 
+	updatedUser, err := repo.UpdateDisplayName(ctx, user.ID, "Updated Test User")
+	if err != nil {
+		t.Fatalf("UpdateDisplayName() error = %v", err)
+	}
+	if updatedUser.ID != user.ID || updatedUser.Username != username || updatedUser.DisplayName != "Updated Test User" {
+		t.Fatalf("UpdateDisplayName() user = %#v", updatedUser)
+	}
+	foundUser, _, err = repo.FindByUsername(ctx, username)
+	if err != nil {
+		t.Fatalf("FindByUsername() after update error = %v", err)
+	}
+	if foundUser != updatedUser {
+		t.Fatalf("FindByUsername() after update = %#v, want %#v", foundUser, updatedUser)
+	}
+
 	if _, err := repo.Create(ctx, username, displayName, passwordHash); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("duplicate Create() error = %v, want %v", err, ErrUsernameTaken)
 	}

@@ -28,13 +28,28 @@ type accountServiceStub struct {
 func (s *accountServiceStub) Register(_ context.Context, username, password string) (account.User, error) {
 	s.registerUser = username
 	s.registerPassword = password
-	return s.user, s.registerErr
+	return s.normalizedUser(), s.registerErr
 }
 
 func (s *accountServiceStub) Login(_ context.Context, username, password string) (account.User, error) {
 	s.loginUser = username
 	s.loginPassword = password
-	return s.user, s.loginErr
+	return s.normalizedUser(), s.loginErr
+}
+
+func (s *accountServiceStub) UpdateDisplayName(_ context.Context, userID account.UserID, displayName string) (account.User, error) {
+	if s.user.ID != userID {
+		return account.User{}, account.ErrAccountNotFound
+	}
+	s.user.DisplayName = strings.TrimSpace(displayName)
+	return s.user, nil
+}
+
+func (s *accountServiceStub) normalizedUser() account.User {
+	if s.user.DisplayName == "" {
+		s.user.DisplayName = s.user.Username
+	}
+	return s.user
 }
 
 type clientHandlerStub struct {
@@ -47,14 +62,16 @@ func (s *clientHandlerStub) Register(c *Client, user account.User) bool {
 	s.registeredUser = user
 	s.registerCalls++
 	if s.registerOK {
-		c.Send(fmt.Sprintf("* Welcome, %s. Use NICK <name> to change it.", user.Username))
+		c.Send(fmt.Sprintf("* Welcome, %s (@%s). Use NICK <name> to update your display name.", user.DisplayName, user.Username))
 	}
 	return s.registerOK
 }
 
 func (s *clientHandlerStub) Unregister(c *Client) { c.Shutdown() }
 func (s *clientHandlerStub) Broadcast(Message)    {}
-func (s *clientHandlerStub) Nickname(Nickname)    {}
+func (s *clientHandlerStub) Nickname(n Nickname) {
+	n.User.Send(fmt.Sprintf("OK display name is now %s", n.DisplayName))
+}
 func (s *clientHandlerStub) DirectMessage(DirectMessage) {
 }
 func (s *clientHandlerStub) JoinRoom(Switch)          {}
@@ -87,7 +104,7 @@ func TestTLSChatAuthenticationFlow(t *testing.T) {
 	if response := sendAndRead(t, conn, reader, "PING\n"); response != "ERR authenticate first with REGISTER or LOGIN" {
 		t.Fatalf("pre-login PING response = %q", response)
 	}
-	if response := sendAndRead(t, conn, reader, "LOGIN Alice correct horse battery\n"); response != "* Welcome, alice. Use NICK <name> to change it." {
+	if response := sendAndRead(t, conn, reader, "LOGIN Alice correct horse battery\n"); response != "* Welcome, alice (@alice). Use NICK <name> to update your display name." {
 		t.Fatalf("LOGIN welcome = %q", response)
 	}
 	if response := readResponse(t, reader); response != "OK authenticated as alice" {
@@ -120,7 +137,7 @@ func TestClientRegistrationRequiresSeparateLogin(t *testing.T) {
 		t.Fatalf("pre-login PING response = %q", response)
 	}
 
-	if response := sendAndRead(t, conn, reader, "LOGIN Alice correct horse\n"); response != "* Welcome, alice. Use NICK <name> to change it." {
+	if response := sendAndRead(t, conn, reader, "LOGIN Alice correct horse\n"); response != "* Welcome, alice (@alice). Use NICK <name> to update your display name." {
 		t.Fatalf("LOGIN welcome = %q", response)
 	}
 	if response := readResponse(t, reader); response != "OK authenticated as alice" {
@@ -134,6 +151,12 @@ func TestClientRegistrationRequiresSeparateLogin(t *testing.T) {
 	}
 	if response := sendAndRead(t, conn, reader, "PING\n"); response != "PONG" {
 		t.Fatalf("authenticated PING response = %q", response)
+	}
+	if response := sendAndRead(t, conn, reader, "NICK Alice Example\n"); response != "OK display name is now Alice Example" {
+		t.Fatalf("NICK response = %q", response)
+	}
+	if service.user.DisplayName != "Alice Example" {
+		t.Fatalf("updated display name = %q", service.user.DisplayName)
 	}
 
 	if response := sendAndRead(t, conn, reader, "QUIT\n"); response != "BYE" {
@@ -221,7 +244,7 @@ func TestClientSuccessfulLoginResetsSharedAttemptLimit(t *testing.T) {
 		}
 	}
 	service.loginErr = nil
-	if response := sendAndRead(t, conn1, reader1, "LOGIN alice correct-password\n"); response != "* Welcome, alice. Use NICK <name> to change it." {
+	if response := sendAndRead(t, conn1, reader1, "LOGIN alice correct-password\n"); response != "* Welcome, alice (@alice). Use NICK <name> to update your display name." {
 		t.Fatalf("successful LOGIN welcome = %q", response)
 	}
 	if response := readResponse(t, reader1); response != "OK authenticated as alice" {

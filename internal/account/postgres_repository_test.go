@@ -117,3 +117,36 @@ func TestPostgresRepositoryFindByUsernameNotFound(t *testing.T) {
 		t.Fatalf("FindByUsername() error = %v, want %v", err, ErrAccountNotFound)
 	}
 }
+
+func TestPostgresRepositoryUpdateDisplayName(t *testing.T) {
+	db := &queryRowerStub{
+		row: rowStub(func(dest ...any) error {
+			*dest[0].(*string) = "user-id"
+			*dest[1].(*string) = "alice"
+			*dest[2].(*string) = "Alice B"
+			return nil
+		}),
+	}
+	repo := &PostgresRepository{db: db}
+
+	user, err := repo.UpdateDisplayName(context.Background(), "user-id", "Alice B")
+	if err != nil {
+		t.Fatalf("UpdateDisplayName() error = %v", err)
+	}
+	if user != (User{ID: "user-id", Username: "alice", DisplayName: "Alice B"}) {
+		t.Fatalf("UpdateDisplayName() user = %#v", user)
+	}
+	if len(db.args) != 2 || db.args[0] != "user-id" || db.args[1] != "Alice B" {
+		t.Fatalf("UpdateDisplayName() query args = %#v", db.args)
+	}
+}
+
+func TestPostgresRepositoryUpdateDisplayNameNotFound(t *testing.T) {
+	repo := &PostgresRepository{
+		db: &queryRowerStub{row: rowStub(func(...any) error { return pgx.ErrNoRows })},
+	}
+
+	if _, err := repo.UpdateDisplayName(context.Background(), "missing-id", "Alice"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("UpdateDisplayName() error = %v, want %v", err, ErrAccountNotFound)
+	}
+}

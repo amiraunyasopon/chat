@@ -31,8 +31,8 @@ type Message struct {
 }
 
 type Nickname struct {
-	User     *Client
-	Nickname string
+	User        *Client
+	DisplayName string
 }
 
 type DirectMessage struct {
@@ -66,6 +66,7 @@ type Client struct {
 	out            chan string
 	handler        Handler
 	accounts       account.Service
+	user           account.User
 	remoteIP       string
 	authAttempts   *ratelimit.AuthAttemptLimiter
 	commandLimiter *rate.Limiter
@@ -195,7 +196,7 @@ func (c *Client) Run() {
 			if cmd.Args == "" {
 				c.Send("ERR usage: NICK <text>")
 			} else {
-				c.handler.Nickname(Nickname{User: c, Nickname: cmd.Args})
+				c.updateDisplayName(cmd.Args)
 			}
 		case "DM":
 			if cmd.Args == "" {
@@ -293,7 +294,27 @@ func (c *Client) login(args string) {
 		return
 	}
 	c.authenticated = true
+	c.user = user
 	c.Send("OK authenticated as " + user.Username)
+}
+
+func (c *Client) updateDisplayName(displayName string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	user, err := c.accounts.UpdateDisplayName(ctx, c.user.ID, displayName)
+	if errors.Is(err, account.ErrInvalidDisplayName) {
+		c.Send("ERR " + err.Error())
+		return
+	}
+	if err != nil {
+		log.Printf("Display name update failed: %v", err)
+		c.Send("ERR display name update failed")
+		return
+	}
+
+	c.user = user
+	c.handler.Nickname(Nickname{User: c, DisplayName: user.DisplayName})
 }
 
 func (c *Client) allowLoginAttempt() bool {

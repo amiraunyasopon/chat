@@ -9,6 +9,7 @@ import (
 var (
 	ErrAccountNotFound    = errors.New("account not found")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrInvalidDisplayName = errors.New("display name must be 1 to 32 Unicode code points with no control characters")
 	ErrInvalidPassword    = errors.New("password must contain at least 8 characters and no more than 1024 bytes")
 	ErrInvalidUsername    = errors.New("username must contain only ASCII letters, numbers, and underscores")
 	ErrUsernameTaken      = errors.New("username already taken")
@@ -28,12 +29,14 @@ type User struct {
 type Service interface {
 	Register(ctx context.Context, username, password string) (User, error)
 	Login(ctx context.Context, username, password string) (User, error)
+	UpdateDisplayName(ctx context.Context, userID UserID, displayName string) (User, error)
 }
 
 // Repository persists accounts and their password hashes
 type Repository interface {
 	Create(ctx context.Context, normalizedUsername, displayName string, passwordHash []byte) (User, error)
 	FindByUsername(ctx context.Context, normalizedUsername string) (User, []byte, error)
+	UpdateDisplayName(ctx context.Context, userID UserID, displayName string) (User, error)
 }
 
 // NormalizeUsername validates the allowed ASCII username characters and

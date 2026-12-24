@@ -23,11 +23,15 @@ func (websocketAccountServiceStub) Register(context.Context, string, string) (ac
 	return account.User{}, nil
 }
 
+func (websocketAccountServiceStub) UpdateDisplayName(_ context.Context, userID account.UserID, displayName string) (account.User, error) {
+	return account.User{ID: userID, Username: "alice", DisplayName: strings.TrimSpace(displayName)}, nil
+}
+
 func (websocketAccountServiceStub) Login(_ context.Context, username, password string) (account.User, error) {
 	if !strings.EqualFold(username, "alice") || password != "correct horse battery" {
 		return account.User{}, account.ErrInvalidCredentials
 	}
-	return account.User{ID: "account-1", Username: "alice"}, nil
+	return account.User{ID: "account-1", Username: "alice", DisplayName: "Alice"}, nil
 }
 
 func TestWebSocketRejectsOversizedFrame(t *testing.T) {
@@ -83,13 +87,13 @@ func TestWebSocketRequiresLoginAndRejectsSecondAccountConnection(t *testing.T) {
 	if response := sendWebSocketCommand(t, first, "PING"); response != "ERR authenticate first with REGISTER or LOGIN" {
 		t.Fatalf("pre-login PING response = %q", response)
 	}
-	if response := sendWebSocketCommand(t, first, "LOGIN Alice correct horse battery"); response != "* Welcome, alice. Use NICK <name> to change it." {
+	if response := sendWebSocketCommand(t, first, "LOGIN Alice correct horse battery"); response != "* Welcome, Alice (@alice). Use NICK <name> to update your display name." {
 		t.Fatalf("LOGIN welcome = %q", response)
 	}
 	if response := readWebSocketResponse(t, first); response != "OK authenticated as alice" {
 		t.Fatalf("LOGIN response = %q", response)
 	}
-	if response := sendWebSocketCommand(t, first, "NICK alice-alt"); response != "OK nickname is now alice-alt" {
+	if response := sendWebSocketCommand(t, first, "NICK Alice Example"); response != "OK display name is now Alice Example" {
 		t.Fatalf("NICK response = %q", response)
 	}
 
