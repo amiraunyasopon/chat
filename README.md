@@ -39,6 +39,30 @@ the certificate, and its hostname must match the name used to connect.
 go test ./...
 ```
 
+## Fuzz protocol parsing
+
+The protocol parser has Go fuzz targets for commands and direct messages. Run
+each target for 30 seconds with:
+
+```bash
+go test ./internal/protocol -fuzz=FuzzParseCommand -fuzztime=30s
+go test ./internal/protocol -fuzz=FuzzParseDM -fuzztime=30s
+```
+
+## Rate limits
+
+Each connection is limited to 5 commands per second with a burst of 10. When
+that limit is exceeded, the server sends an error and disconnects the client.
+`MSG` and `DM` commands also have a separate limit of 1 message per second
+with a burst of 5; excess messages are rejected with an error.
+
+Connection attempts share a per-IP limit across the TCP and WebSocket
+listeners: a burst of 5 attempts, refilling at 1 attempt every 10 seconds.
+Excess TCP connections are closed; excess WebSocket attempts receive HTTP
+`429 Too Many Requests`. IP entries are kept in process memory, expire after
+10 minutes of inactivity, and are capped at 10,000 tracked addresses. Clients
+behind the same public IP share its connection allowance.
+
 ## API quick examples
 
 ### Health check
