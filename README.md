@@ -10,23 +10,33 @@ and an HTTPS/WebSocket interface.
 - Support nicknames, direct messages, rooms, and room member lists
 - Provide a WebSocket endpoint for browser and WebSocket clients
 - Provide a health check endpoint
+- Persist accounts in PostgreSQL; unauthenticated connections are not admitted
 
 ## Tech stack
 
 - Go
 - TLS
 - WebSocket
+- PostgreSQL
 - Docker
 - Docker Compose
 
 ## Run locally
 
-The server requires a TLS certificate and private key. With `server.crt` and
-`server.key` in the project root, run:
+The server requires a TLS certificate, private key, and reachable PostgreSQL
+database. With `server.crt` and `server.key` in the project root, set
+`DATABASE_URL` and run the Goose migrations before starting the server:
 
 ```bash
+export DATABASE_URL='postgres://chat:YOUR_PASSWORD@localhost:5432/chat?sslmode=disable'
+go run ./cmd/migrate
 go run ./cmd/server
 ```
+
+Replace the example connection details with those for your local PostgreSQL
+instance. For the Compose-managed database, use `docker compose up --build`;
+Compose supplies the container-specific `DATABASE_URL` and runs migrations
+before starting the chat service.
 
 By default, the TLS chat server listens on port `8080`, and the
 HTTPS/WebSocket server listens on port `8081`. The HTTPS/WebSocket server uses
@@ -37,6 +47,13 @@ the certificate, and its hostname must match the name used to connect.
 
 ```bash
 go test ./...
+```
+
+The PostgreSQL repository integration test uses the Compose database and is
+opt-in:
+
+```bash
+docker compose --profile test run --build --rm account-integration
 ```
 
 ## Fuzz protocol parsing
@@ -53,6 +70,8 @@ go test ./internal/protocol -fuzz=FuzzParseDM -fuzztime=30s
 
 Each connection is limited to 5 commands per second with a burst of 10. When
 that limit is exceeded, the server sends an error and disconnects the client.
+Authentication commands have an additional per-connection limit of 1 attempt
+per second with a burst of 3.
 `MSG` and `DM` commands also have a separate limit of 1 message per second
 with a burst of 5; excess messages are rejected with an error.
 
@@ -85,7 +104,7 @@ openssl s_client \
   -quiet
 ```
 
-Once connected, type a command such as `PING`; the server should reply `PONG`.
+Once connected, register or log in before sending chat commands.
 
 ### WebSocket
 
@@ -96,14 +115,38 @@ NODE_EXTRA_CA_CERTS=server.crt npx --yes wscat -c wss://localhost:8081/ws
 ```
 
 `NODE_EXTRA_CA_CERTS` makes Node trust the local certificate for this
-development connection. Type `PING` after connecting; the server should reply
-`PONG`.
+development connection. Register or log in before sending chat commands.
+
+## Authentication
+
+Every new connection must authenticate before it can use chat features. The
+only commands available before login are:
+
+```text
+REGISTER <username> <password>
+LOGIN <username> <password>
+QUIT
+```
+
+Registration creates the account but does not log the client in; send `LOGIN`
+afterward. Usernames are case-insensitive, and the canonical username is used
+as the initial chat nickname. After login, `NICK` can change the session
+nickname. Passwords are stored as Argon2id hashes, not plaintext.
 
 ### Chat commands
 
 Send newline-delimited commands over the TLS TCP connection or WebSocket.
 Each command line is limited to 160 Unicode code points; longer lines are
 rejected.
+
+After connecting, authenticate first:
+
+```text
+REGISTER Alice correct-horse-battery-staple
+LOGIN Alice correct-horse-battery-staple
+```
+
+For an existing account, send only `LOGIN`. Once authenticated, use:
 
 - `PING`
 - `ECHO <text>`

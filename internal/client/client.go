@@ -2,16 +2,20 @@ package client
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
 
+	"chat/internal/account"
 	"chat/internal/protocol"
 )
 
@@ -46,6 +50,7 @@ type Redirect struct {
 }
 
 type Handler interface {
+	Register(*Client, account.User) bool
 	Unregister(*Client)
 	Broadcast(Message)
 	Nickname(Nickname)
@@ -59,17 +64,22 @@ type Client struct {
 	Conn           net.Conn
 	out            chan string
 	handler        Handler
+	accounts       account.Service
 	commandLimiter *rate.Limiter
 	messageLimiter *rate.Limiter
+	authLimiter    *rate.Limiter
+	authenticated  bool
 }
 
-func New(conn net.Conn, handler Handler) *Client {
+func New(conn net.Conn, handler Handler, accounts account.Service) *Client {
 	return &Client{
 		Conn:           conn,
 		out:            make(chan string, outBuffer),
 		handler:        handler,
+		accounts:       accounts,
 		commandLimiter: rate.NewLimiter(rate.Limit(5), 10),
 		messageLimiter: rate.NewLimiter(rate.Limit(1), 5),
+		authLimiter:    rate.NewLimiter(rate.Limit(1), 3),
 	}
 }
 
@@ -140,7 +150,24 @@ func (c *Client) Run() {
 			}
 		}
 
+		if !c.authenticated {
+			switch cmd.Name {
+			case "REGISTER":
+				c.register(cmd.Args)
+			case "LOGIN":
+				c.login(cmd.Args)
+			case "QUIT":
+				c.Send("BYE")
+				return
+			default:
+				c.Send("ERR authenticate first with REGISTER or LOGIN")
+			}
+			continue
+		}
+
 		switch cmd.Name {
+		case "REGISTER", "LOGIN":
+			c.Send("ERR already authenticated")
 		case "PING":
 			c.Send("PONG")
 		case "ECHO":
@@ -202,6 +229,79 @@ func (c *Client) Run() {
 			c.Send(fmt.Sprintf("ERR unknown command %q", cmd.Name))
 		}
 	}
+}
+
+func (c *Client) register(args string) {
+	username, password, ok := parseCredentials(args)
+	if !ok {
+		c.Send("ERR usage: REGISTER <username> <password>")
+		return
+	}
+	if !c.authLimiter.Allow() {
+		c.Send("ERR authentication rate exceeded")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := c.accounts.Register(ctx, username, password)
+	switch {
+	case errors.Is(err, account.ErrInvalidUsername), errors.Is(err, account.ErrInvalidPassword):
+		c.Send("ERR " + err.Error())
+	case errors.Is(err, account.ErrUsernameTaken):
+		c.Send("ERR username already taken")
+	case err != nil:
+		log.Printf("Account registration failed: %v", err)
+		c.Send("ERR registration failed")
+	default:
+		c.Send("OK account created; use LOGIN to continue")
+	}
+}
+
+func (c *Client) login(args string) {
+	username, password, ok := parseCredentials(args)
+	if !ok {
+		c.Send("ERR usage: LOGIN <username> <password>")
+		return
+	}
+	if !c.authLimiter.Allow() {
+		c.Send("ERR authentication rate exceeded")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	user, err := c.accounts.Login(ctx, username, password)
+	if errors.Is(err, account.ErrInvalidCredentials) {
+		c.Send("ERR invalid username or password")
+		return
+	}
+	if err != nil {
+		log.Printf("Account login failed: %v", err)
+		c.Send("ERR login failed")
+		return
+	}
+
+	if !c.handler.Register(c, user) {
+		c.Send("ERR account nickname is already in use")
+		return
+	}
+	c.authenticated = true
+	c.Send("OK authenticated as " + user.Username)
+}
+
+func parseCredentials(args string) (string, string, bool) {
+	args = strings.TrimSpace(args)
+	separator := strings.IndexFunc(args, unicode.IsSpace)
+	if separator <= 0 {
+		return "", "", false
+	}
+
+	username := args[:separator]
+	password := strings.TrimSpace(args[separator:])
+	return username, password, password != ""
 }
 
 func readProtocolLine(reader *bufio.Reader) (string, error) {

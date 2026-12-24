@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"chat/internal/account"
 	"chat/internal/client"
 )
 
@@ -20,7 +21,9 @@ type Event interface {
 }
 
 type joinEvent struct {
-	c *client.Client
+	c        *client.Client
+	user     account.User
+	accepted chan bool
 }
 
 type leaveEvent struct {
@@ -63,7 +66,7 @@ func (listRoomsEvent) isEvent()     {}
 type Hub struct {
 	clients    map[*client.Client]string // client : nick
 	nicks      map[string]*client.Client // nick : client
-	guestCount int
+	userIDs    map[*client.Client]account.UserID
 	events     chan Event
 	rooms      map[string]*Room         // roomName : Room
 	clientRoom map[*client.Client]*Room // client : Room
@@ -73,7 +76,7 @@ func New() *Hub {
 	h := &Hub{
 		clients:    make(map[*client.Client]string),
 		nicks:      make(map[string]*client.Client),
-		guestCount: 0,
+		userIDs:    make(map[*client.Client]account.UserID),
 		events:     make(chan Event, 16),
 		rooms:      make(map[string]*Room),
 		clientRoom: make(map[*client.Client]*Room),
@@ -94,7 +97,11 @@ func newRoom(name string) *Room {
 	}
 }
 
-func (h *Hub) Register(c *client.Client)            { h.events <- joinEvent{c: c} }
+func (h *Hub) Register(c *client.Client, user account.User) bool {
+	accepted := make(chan bool, 1)
+	h.events <- joinEvent{c: c, user: user, accepted: accepted}
+	return <-accepted
+}
 func (h *Hub) Unregister(c *client.Client)          { h.events <- leaveEvent{c: c} }
 func (h *Hub) Broadcast(m client.Message)           { h.events <- messageEvent{m: m} }
 func (h *Hub) Nickname(n client.Nickname)           { h.events <- nickEvent{n: n} }
@@ -107,9 +114,14 @@ func (h *Hub) Run() {
 	for e := range h.events {
 		switch ev := e.(type) {
 		case joinEvent:
-			name := h.newGuestName()
+			if _, ok := h.clients[ev.c]; ok || h.nameTaken(ev.user.Username, nil) {
+				ev.accepted <- false
+				continue
+			}
+			name := ev.user.Username
 			h.clients[ev.c] = name
 			h.nicks[name] = ev.c
+			h.userIDs[ev.c] = ev.user.ID
 			room := h.rooms[defaultRoomName]
 			room.clients[ev.c] = true
 			h.clientRoom[ev.c] = room
@@ -117,17 +129,19 @@ func (h *Hub) Run() {
 			line := fmt.Sprintf("* %s joined", name)
 			h.sendToAllExcept(room, ev.c, line)
 			log.Printf("Hub: client joined (%d connected)", len(h.clients))
+			ev.accepted <- true
 		case leaveEvent:
 			if name, ok := h.clients[ev.c]; ok {
 				line := fmt.Sprintf("* %s left", name)
 				room := h.clientRoom[ev.c]
 				delete(h.nicks, h.clients[ev.c])
 				delete(h.clients, ev.c)
+				delete(h.userIDs, ev.c)
 				h.removeFromRoom(ev.c, room)
 				h.sendToAllExcept(room, ev.c, line)
-				ev.c.Shutdown()
 				log.Printf("Hub: client left (%d connected)", len(h.clients))
 			}
+			ev.c.Shutdown()
 		case messageEvent:
 			if name, ok := h.clients[ev.m.From]; ok {
 				room := h.clientRoom[ev.m.From]
@@ -135,6 +149,9 @@ func (h *Hub) Run() {
 				h.sendToAllExcept(room, ev.m.From, line)
 			}
 		case nickEvent:
+			if _, ok := h.clients[ev.n.User]; !ok {
+				continue
+			}
 			name := ev.n.Nickname
 			if !h.nameTaken(name, ev.n.User) {
 				delete(h.nicks, h.clients[ev.n.User])
@@ -194,6 +211,9 @@ func (h *Hub) Run() {
 				ev.s.User.Send(strings.Join(clientNames, ", "))
 			}
 		case listRoomsEvent:
+			if _, ok := h.clients[ev.r.User]; !ok {
+				continue
+			}
 			roomNames := make([]string, 0, len(h.rooms))
 			currentRoomName := h.clientRoom[ev.r.User].name
 			for _, r := range h.rooms {
@@ -236,16 +256,6 @@ func (h *Hub) findNick(name string) (*client.Client, bool) {
 		}
 	}
 	return nil, false
-}
-
-func (h *Hub) newGuestName() string {
-	for {
-		h.guestCount++
-		name := fmt.Sprintf("guest%d", h.guestCount)
-		if !h.nameTaken(name, nil) {
-			return name
-		}
-	}
 }
 
 func (h *Hub) findRoom(name string) (*Room, bool) {

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"chat/internal/account"
 	"chat/internal/client"
 	"chat/internal/httpserver"
 	"chat/internal/hub"
@@ -63,6 +64,7 @@ func Run() error {
 		return fmt.Errorf("initialize PostgreSQL: %w", err)
 	}
 	defer dbPool.Close()
+	accountService := account.NewService(account.NewPostgresRepository(dbPool))
 
 	listener, err := tls.Listen("tcp", ":"+chatPort, config)
 	if err != nil {
@@ -77,7 +79,7 @@ func Run() error {
 		log.Println("HTTPS/WebSocket server listening on", ":"+wsPort)
 		wsServer := &http.Server{
 			Addr:      ":" + wsPort,
-			Handler:   httpserver.New(h, ipLimiter),
+			Handler:   httpserver.New(h, ipLimiter, accountService),
 			TLSConfig: config.Clone(),
 		}
 		if err := wsServer.ListenAndServeTLS("", ""); err != nil {
@@ -106,8 +108,7 @@ func Run() error {
 			continue
 		}
 
-		cl := client.New(conn, h)
-		h.Register(cl)
+		cl := client.New(conn, h, accountService)
 		go cl.WriteLoop()
 		go cl.Run()
 	}

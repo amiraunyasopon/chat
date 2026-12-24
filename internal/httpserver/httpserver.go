@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 
+	"chat/internal/account"
 	"chat/internal/client"
 	"chat/internal/hub"
 	"chat/internal/ratelimit"
@@ -13,10 +14,11 @@ import (
 type Server struct {
 	Hub       *hub.Hub
 	IPLimiter *ratelimit.IPLimiter
+	Accounts  account.Service
 }
 
-func New(h *hub.Hub, ipLimiter *ratelimit.IPLimiter) *http.ServeMux {
-	s := &Server{Hub: h, IPLimiter: ipLimiter}
+func New(h *hub.Hub, ipLimiter *ratelimit.IPLimiter, accounts account.Service) *http.ServeMux {
+	s := &Server{Hub: h, IPLimiter: ipLimiter, Accounts: accounts}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +51,7 @@ func (s *Server) websocketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cl := client.New(newWebSocketConn(conn), s.Hub)
-	s.Hub.Register(cl)
+	cl := client.New(newWebSocketConn(conn), s.Hub, s.Accounts)
 	go cl.WriteLoop()
 	go cl.Run()
 }

@@ -64,6 +64,9 @@ func (s *AccountService) Login(ctx context.Context, username, password string) (
 
 	user, passwordHash, err := s.repository.FindByUsername(ctx, normalizedUsername)
 	if errors.Is(err, ErrAccountNotFound) {
+		if _, hashErr := hashPassword(password); hashErr != nil {
+			return User{}, fmt.Errorf("hash password for missing account: %w", hashErr)
+		}
 		return User{}, ErrInvalidCredentials
 	}
 	if err != nil {
