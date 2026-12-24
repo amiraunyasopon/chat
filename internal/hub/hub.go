@@ -127,17 +127,15 @@ func (h *Hub) Register(c *client.Client, user account.User) bool {
 	h.events <- joinEvent{c: c, user: user, accepted: accepted}
 	return <-accepted
 }
-func (h *Hub) Unregister(c *client.Client)          { h.events <- leaveEvent{c: c} }
-func (h *Hub) Broadcast(m client.Message)           { h.events <- messageEvent{m: m} }
-func (h *Hub) Nickname(n client.Nickname)           { h.events <- nickEvent{n: n} }
-func (h *Hub) DirectMessage(d client.DirectMessage) { h.events <- directMessageEvent{d: d} }
-func (h *Hub) JoinRoom(s client.Switch)             { h.events <- joinRoomEvent{s: s} }
-func (h *Hub) ListClientsInRoom(s client.Switch)    { h.events <- listClientsEvent{s: s} }
-func (h *Hub) ListRooms(r client.Redirect)          { h.events <- listRoomsEvent{r: r} }
-func (h *Hub) History(r client.HistoryRequest)      { h.events <- roomHistoryEvent{r: r} }
-func (h *Hub) DirectHistory(r client.DirectHistoryRequest) {
-	h.events <- directHistoryEvent{r: r}
-}
+func (h *Hub) Unregister(c *client.Client)                 { h.events <- leaveEvent{c: c} }
+func (h *Hub) Broadcast(m client.Message)                  { h.events <- messageEvent{m: m} }
+func (h *Hub) Nickname(n client.Nickname)                  { h.events <- nickEvent{n: n} }
+func (h *Hub) DirectMessage(d client.DirectMessage)        { h.events <- directMessageEvent{d: d} }
+func (h *Hub) JoinRoom(s client.Switch)                    { h.events <- joinRoomEvent{s: s} }
+func (h *Hub) ListClientsInRoom(s client.Switch)           { h.events <- listClientsEvent{s: s} }
+func (h *Hub) ListRooms(r client.Redirect)                 { h.events <- listRoomsEvent{r: r} }
+func (h *Hub) History(r client.HistoryRequest)             { h.events <- roomHistoryEvent{r: r} }
+func (h *Hub) DirectHistory(r client.DirectHistoryRequest) { h.events <- directHistoryEvent{r: r} }
 
 func (h *Hub) Run() {
 	runDone := make(chan struct{})
